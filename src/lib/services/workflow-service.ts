@@ -10,6 +10,7 @@ import {
 import { listHostels } from './hostel-service';
 import { listComplaints } from './complaint-service';
 import { getMonthlyFeedbackAnalytics } from './feedback-service';
+import { isDemoFallbackAllowed, NotFoundError } from './service-helpers';
 
 // In-Memory User State for Resilient Fallback
 const memoryUsers: Map<string, DemoUser> = new Map(
@@ -61,7 +62,7 @@ const memoryAuditLogs: MemoryAuditLog[] = [
   },
 ];
 
-export function logAuditEvent(action: string, actor: string, role: string, details: string) {
+export function logAuditEvent(action: string, actor: string, role: string, details: string, userId?: string) {
   memoryAuditLogs.unshift({
     id: `audit-${Date.now()}`,
     action,
@@ -71,6 +72,23 @@ export function logAuditEvent(action: string, actor: string, role: string, detai
     details,
   });
   if (memoryAuditLogs.length > 50) memoryAuditLogs.pop();
+
+  // Asynchronously record into PostgreSQL auditLog table if available
+  if (prisma && prisma.auditLog) {
+    prisma.auditLog
+      .create({
+        data: {
+          action,
+          entity: 'WORKFLOW',
+          entityId: action,
+          description: details,
+          userId: userId || null,
+        },
+      })
+      .catch((err) => {
+        // Non-blocking log persistence failure
+      });
+  }
 }
 
 // ==========================================
@@ -118,6 +136,9 @@ export async function listUsers(filters?: {
       }));
     }
   } catch (error) {
+    if (!isDemoFallbackAllowed()) {
+      throw error;
+    }
     console.warn('DB listUsers failed, using memory store:', error);
   }
 
@@ -177,7 +198,8 @@ export async function updateUserStatus(
       isActive ? 'USER_ACTIVATED' : 'USER_DEACTIVATED',
       'Super Administrator',
       'SUPER_ADMIN',
-      `User account ${updated.email} (${updated.role}) marked as ${isActive ? 'ACTIVE' : 'DEACTIVATED'}`
+      `User account ${updated.email} (${updated.role}) marked as ${isActive ? 'ACTIVE' : 'DEACTIVATED'}`,
+      adminUserId
     );
 
     return {
@@ -195,6 +217,9 @@ export async function updateUserStatus(
       },
     };
   } catch (error) {
+    if (!isDemoFallbackAllowed()) {
+      throw error;
+    }
     console.warn('DB updateUserStatus failed, updating memory store:', error);
   }
 

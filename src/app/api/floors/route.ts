@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyToken } from '@/lib/auth/jwt';
 import { listFloors, createFloor } from '@/lib/services/hostel-service';
+import { handleApiError } from '@/lib/services/service-helpers';
 
 export async function GET(req: NextRequest) {
   try {
@@ -8,7 +9,7 @@ export async function GET(req: NextRequest) {
     const session = sessionToken ? await verifyToken(sessionToken) : null;
 
     if (!session) {
-      return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
+      return NextResponse.json({ success: false, error: 'Authentication required.' }, { status: 401 });
     }
 
     const { searchParams } = new URL(req.url);
@@ -18,8 +19,7 @@ export async function GET(req: NextRequest) {
     const floors = await listFloors(blockId, hostelId);
     return NextResponse.json({ success: true, floors });
   } catch (error) {
-    console.error('Error fetching floors:', error);
-    return NextResponse.json({ error: 'Internal server error.' }, { status: 500 });
+    return handleApiError(error);
   }
 }
 
@@ -29,11 +29,11 @@ export async function POST(req: NextRequest) {
     const session = sessionToken ? await verifyToken(sessionToken) : null;
 
     if (!session) {
-      return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
+      return NextResponse.json({ success: false, error: 'Authentication required.' }, { status: 401 });
     }
 
     if (session.role !== 'SUPER_ADMIN' && session.role !== 'WARDEN') {
-      return NextResponse.json({ error: 'Forbidden.' }, { status: 403 });
+      return NextResponse.json({ success: false, error: 'Forbidden.' }, { status: 403 });
     }
 
     const body = await req.json();
@@ -41,7 +41,7 @@ export async function POST(req: NextRequest) {
 
     if (!blockId || floorNumber === undefined || !name) {
       return NextResponse.json(
-        { error: 'Block ID, floor number, and name are required.' },
+        { success: false, error: 'Block ID, floor number, and name are required.' },
         { status: 400 }
       );
     }
@@ -58,7 +58,7 @@ export async function POST(req: NextRequest) {
       { status: 201 }
     );
   } catch (error) {
-    console.error('Error creating floor:', error);
-    return NextResponse.json({ error: 'Internal server error.' }, { status: 500 });
+    return handleApiError(error);
   }
 }
+

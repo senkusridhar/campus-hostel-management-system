@@ -1,4 +1,5 @@
 import { prisma } from '@/lib/db/prisma';
+import { Prisma } from '@prisma/client';
 import {
   Hostel,
   Block,
@@ -9,6 +10,18 @@ import {
   RoomAllocationHistoryItem,
   AssignedStudentInfo,
 } from '@/types';
+import {
+  AppError,
+  ValidationError,
+  NotFoundError,
+  ConflictError,
+  DatabaseError,
+  isDemoFallbackAllowed,
+  validateRequiredString,
+  normalizeCode,
+  validateCapacity,
+  validatePositiveNumber,
+} from './service-helpers';
 
 // ==========================================
 // IN-MEMORY FALLBACK STORE (Resilient Data)
@@ -617,19 +630,24 @@ export async function createHostel(data: {
   capacity: number;
   isActive?: boolean;
 }): Promise<Hostel> {
+  const name = validateRequiredString(data.name, 'Hostel name');
+  const code = normalizeCode(data.code, 'Hostel code');
+  const capacity = validateCapacity(data.capacity, 'Hostel capacity');
+  const genderCategory = validateRequiredString(data.genderCategory, 'Gender category');
+
   try {
     const created = await prisma.hostel.create({
       data: {
-        name: data.name,
-        code: data.code.toUpperCase(),
-        genderCategory: data.genderCategory,
+        name,
+        code,
+        genderCategory,
         address: data.address,
-        capacity: data.capacity,
+        capacity,
         isActive: data.isActive !== undefined ? data.isActive : true,
       },
     });
 
-    return {
+    const newHostelItem: Hostel = {
       id: created.id,
       name: created.name,
       code: created.code,
@@ -643,15 +661,42 @@ export async function createHostel(data: {
       roomsCount: 0,
       isActive: created.isActive,
     };
+
+    memoryHostels.push({
+      id: created.id,
+      name: created.name,
+      code: created.code,
+      genderCategory: created.genderCategory,
+      address: created.address || undefined,
+      capacity: created.capacity,
+      isActive: created.isActive,
+      createdAt: created.createdAt.toISOString(),
+      updatedAt: created.updatedAt.toISOString(),
+    });
+
+    return newHostelItem;
   } catch (error) {
-    console.warn('DB createHostel failed, using memory store:', error);
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+      throw new ConflictError(`A hostel with code "${code}" already exists.`);
+    }
+
+    if (!isDemoFallbackAllowed()) {
+      throw error;
+    }
+
+    console.warn('DB createHostel unreachable, falling back to memory store:', error);
+    const existingMem = memoryHostels.find((h) => h.code === code);
+    if (existingMem) {
+      throw new ConflictError(`A hostel with code "${code}" already exists.`);
+    }
+
     const newHostel: MemoryHostel = {
       id: `hostel-${Date.now()}`,
-      name: data.name,
-      code: data.code.toUpperCase(),
-      genderCategory: data.genderCategory,
+      name,
+      code,
+      genderCategory,
       address: data.address,
-      capacity: data.capacity,
+      capacity,
       isActive: data.isActive !== undefined ? data.isActive : true,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -687,39 +732,71 @@ export async function updateHostel(
     wardenId?: string;
   }
 ): Promise<Hostel | null> {
+  const code = data.code ? normalizeCode(data.code, 'Hostel code') : undefined;
+  const capacity = data.capacity !== undefined ? validateCapacity(data.capacity, 'Hostel capacity') : undefined;
+
   try {
-    const updated = await prisma.hostel.update({
-      where: { id },
-      data: {
-        ...(data.name && { name: data.name }),
-        ...(data.code && { code: data.code.toUpperCase() }),
-        ...(data.genderCategory && { genderCategory: data.genderCategory }),
-        ...(data.address !== undefined && { address: data.address }),
-        ...(data.capacity && { capacity: data.capacity }),
-        ...(data.isActive !== undefined && { isActive: data.isActive }),
-      },
+    const updated = await prisma.$transaction(async (tx) => {
+      const u = await tx.hostel.update({
+        where: { id },
+        data: {
+          ...(data.name && { name: data.name.trim() }),
+          ...(code && { code }),
+          ...(data.genderCategory && { genderCategory: data.genderCategory }),
+          ...(data.address !== undefined && { address: data.address }),
+          ...(capacity !== undefined && { capacity }),
+          ...(data.isActive !== undefined && { isActive: data.isActive }),
+        },
+      });
+
+      if (data.wardenId) {
+        await tx.wardenHostel.upsert({
+          where: { wardenId_hostelId: { wardenId: data.wardenId, hostelId: id } },
+          update: {},
+          create: { wardenId: data.wardenId, hostelId: id },
+        });
+      }
+
+      return u;
     });
 
-    if (data.wardenId) {
-      await prisma.wardenHostel.upsert({
-        where: { wardenId_hostelId: { wardenId: data.wardenId, hostelId: id } },
-        update: {},
-        create: { wardenId: data.wardenId, hostelId: id },
-      });
+    const mem = memoryHostels.find((h) => h.id === id);
+    if (mem) {
+      if (data.name) mem.name = data.name.trim();
+      if (code) mem.code = code;
+      if (data.genderCategory) mem.genderCategory = data.genderCategory;
+      if (data.address !== undefined) mem.address = data.address;
+      if (capacity !== undefined) mem.capacity = capacity;
+      if (data.isActive !== undefined) mem.isActive = data.isActive;
+      if (data.wardenId) mem.wardenId = data.wardenId;
+      mem.updatedAt = new Date().toISOString();
     }
 
     const hostels = await listHostels();
     return hostels.find((h) => h.id === id) || null;
   } catch (error) {
-    console.warn('DB updateHostel failed, using memory store:', error);
+    if (error instanceof Prisma.PrismaClientKnownRequestError) {
+      if (error.code === 'P2002') {
+        throw new ConflictError(`Hostel code "${code}" is already in use by another hostel.`);
+      }
+      if (error.code === 'P2025') {
+        throw new NotFoundError(`Hostel with ID "${id}" was not found.`);
+      }
+    }
+
+    if (!isDemoFallbackAllowed()) {
+      throw error;
+    }
+
+    console.warn('DB updateHostel unreachable, checking memory store:', error);
     const existing = memoryHostels.find((h) => h.id === id || h.code === id);
     if (!existing) return null;
 
-    if (data.name) existing.name = data.name;
-    if (data.code) existing.code = data.code.toUpperCase();
+    if (data.name) existing.name = data.name.trim();
+    if (code) existing.code = code;
     if (data.genderCategory) existing.genderCategory = data.genderCategory;
     if (data.address !== undefined) existing.address = data.address;
-    if (data.capacity) existing.capacity = data.capacity;
+    if (capacity !== undefined) existing.capacity = capacity;
     if (data.isActive !== undefined) existing.isActive = data.isActive;
     if (data.wardenId) existing.wardenId = data.wardenId;
     existing.updatedAt = new Date().toISOString();
@@ -839,20 +916,25 @@ export async function createBlock(data: {
   genderCategory?: string;
   isActive?: boolean;
 }): Promise<Block> {
+  const name = validateRequiredString(data.name, 'Block name');
+  const code = normalizeCode(data.code, 'Block code');
+  const numberOfFloors = validatePositiveNumber(data.numberOfFloors, 'Number of floors');
+  const hostelId = validateRequiredString(data.hostelId, 'Hostel ID');
+
   try {
     const created = await prisma.block.create({
       data: {
-        hostelId: data.hostelId,
-        name: data.name,
-        code: data.code.toUpperCase(),
-        numberOfFloors: data.numberOfFloors,
+        hostelId,
+        name,
+        code,
+        numberOfFloors,
         genderCategory: data.genderCategory,
         isActive: data.isActive !== undefined ? data.isActive : true,
       },
       include: { hostel: true },
     });
 
-    return {
+    const blockItem: Block = {
       id: created.id,
       hostelId: created.hostelId,
       hostelName: created.hostel.name,
@@ -866,27 +948,56 @@ export async function createBlock(data: {
       availableBeds: 0,
       isActive: created.isActive,
     };
+
+    memoryBlocks.push({
+      id: created.id,
+      hostelId: created.hostelId,
+      name: created.name,
+      code: created.code,
+      genderCategory: created.genderCategory || undefined,
+      numberOfFloors: created.numberOfFloors,
+      isActive: created.isActive,
+    });
+
+    return blockItem;
   } catch (error) {
-    console.warn('DB createBlock failed, using memory store:', error);
+    if (error instanceof Prisma.PrismaClientKnownRequestError) {
+      if (error.code === 'P2002') {
+        throw new ConflictError(`A block with code "${code}" already exists in this hostel.`);
+      }
+      if (error.code === 'P2003') {
+        throw new NotFoundError(`Referenced hostel with ID "${hostelId}" does not exist.`);
+      }
+    }
+
+    if (!isDemoFallbackAllowed()) {
+      throw error;
+    }
+
+    console.warn('DB createBlock unreachable, using memory store:', error);
+    const hostel = memoryHostels.find((h) => h.id === hostelId);
+    if (!hostel) {
+      throw new NotFoundError(`Hostel with ID "${hostelId}" does not exist.`);
+    }
+
     const newBlock: MemoryBlock = {
       id: `blk-${Date.now()}`,
-      hostelId: data.hostelId,
-      name: data.name,
-      code: data.code.toUpperCase(),
-      numberOfFloors: data.numberOfFloors,
+      hostelId,
+      name,
+      code,
+      numberOfFloors,
       genderCategory: data.genderCategory,
       isActive: data.isActive !== undefined ? data.isActive : true,
     };
     memoryBlocks.push(newBlock);
-    const hostel = memoryHostels.find((h) => h.id === data.hostelId);
 
     return {
       id: newBlock.id,
       hostelId: newBlock.hostelId,
-      hostelName: hostel?.name || 'Boys Hostel A',
+      hostelName: hostel.name,
       name: newBlock.name,
       code: newBlock.code,
-      genderCategory: newBlock.genderCategory || hostel?.genderCategory,
+      genderCategory: newBlock.genderCategory || hostel.genderCategory,
       floorsCount: newBlock.numberOfFloors,
       totalRooms: 0,
       totalBeds: 0,
@@ -1005,12 +1116,19 @@ export async function createFloor(data: {
   name: string;
   isActive?: boolean;
 }): Promise<Floor> {
+  const blockId = validateRequiredString(data.blockId, 'Block ID');
+  const name = validateRequiredString(data.name, 'Floor name');
+  const floorNumber = Number(data.floorNumber);
+  if (isNaN(floorNumber) || floorNumber < 0) {
+    throw new ValidationError('Floor number must be a non-negative integer (>= 0).');
+  }
+
   try {
     const created = await prisma.floor.create({
       data: {
-        blockId: data.blockId,
-        floorNumber: data.floorNumber,
-        name: data.name,
+        blockId,
+        floorNumber,
+        name,
         isActive: data.isActive !== undefined ? data.isActive : true,
       },
       include: {
@@ -1018,7 +1136,7 @@ export async function createFloor(data: {
       },
     });
 
-    return {
+    const floorItem: Floor = {
       id: created.id,
       blockId: created.blockId,
       blockName: created.block.name,
@@ -1032,25 +1150,52 @@ export async function createFloor(data: {
       availableBeds: 0,
       isActive: created.isActive,
     };
+
+    memoryFloors.push({
+      id: created.id,
+      blockId: created.blockId,
+      floorNumber: created.floorNumber,
+      name: created.name,
+      isActive: created.isActive,
+    });
+
+    return floorItem;
   } catch (error) {
-    console.warn('DB createFloor failed, using memory store:', error);
+    if (error instanceof Prisma.PrismaClientKnownRequestError) {
+      if (error.code === 'P2002') {
+        throw new ConflictError(`Floor number ${floorNumber} already exists in this block.`);
+      }
+      if (error.code === 'P2003') {
+        throw new NotFoundError(`Referenced block with ID "${blockId}" does not exist.`);
+      }
+    }
+
+    if (!isDemoFallbackAllowed()) {
+      throw error;
+    }
+
+    console.warn('DB createFloor unreachable, using memory store:', error);
+    const block = memoryBlocks.find((b) => b.id === blockId);
+    if (!block) {
+      throw new NotFoundError(`Block with ID "${blockId}" does not exist.`);
+    }
+    const hostel = memoryHostels.find((h) => h.id === block.hostelId);
+
     const newFloor: MemoryFloor = {
       id: `flr-${Date.now()}`,
-      blockId: data.blockId,
-      floorNumber: data.floorNumber,
-      name: data.name,
+      blockId,
+      floorNumber,
+      name,
       isActive: data.isActive !== undefined ? data.isActive : true,
     };
     memoryFloors.push(newFloor);
-    const block = memoryBlocks.find((b) => b.id === data.blockId);
-    const hostel = block ? memoryHostels.find((h) => h.id === block.hostelId) : null;
 
     return {
       id: newFloor.id,
       blockId: newFloor.blockId,
-      blockName: block?.name || 'Block A',
-      hostelId: hostel?.id,
-      hostelName: hostel?.name || 'Boys Hostel A',
+      blockName: block.name,
+      hostelId: block.hostelId,
+      hostelName: hostel?.name || 'Hostel',
       floorNumber: newFloor.floorNumber,
       name: newFloor.name,
       roomCount: 0,
@@ -1198,6 +1343,11 @@ export async function listRooms(filters?: {
             status: calculatedStatus,
             maintenanceReason: r.maintenanceReason || undefined,
             assignedStudents,
+            beds: r.beds.map((b) => ({
+              id: b.id,
+              bedNumber: b.bedNumber,
+              status: b.status,
+            })),
             assets: mappedAssets,
             detailedAssets,
           };
@@ -1301,6 +1451,13 @@ export async function listRooms(filters?: {
         status: calculatedStatus,
         maintenanceReason: r.maintenanceReason,
         assignedStudents,
+        beds: memoryBeds
+          .filter((b) => b.roomId === r.id)
+          .map((b) => ({
+            id: b.id,
+            bedNumber: b.bedNumber,
+            status: b.status,
+          })),
         assets: mappedAssets,
         detailedAssets,
       };
@@ -1342,70 +1499,94 @@ export async function createRoom(data: {
   genderCategory?: string;
   status?: string;
 }): Promise<Room> {
+  const floorId = validateRequiredString(data.floorId, 'Floor ID');
+  const roomNumber = validateRequiredString(data.roomNumber, 'Room number');
+  const roomType = validateRequiredString(data.roomType, 'Room type');
+  const capacity = validateCapacity(data.capacity, 'Room capacity');
   const normStatus = (data.status?.toUpperCase().replace(/\s+/g, '_') as any) || 'VACANT';
 
   try {
-    const created = await prisma.room.create({
-      data: {
-        floorId: data.floorId,
-        roomNumber: data.roomNumber,
-        roomType: data.roomType,
-        capacity: data.capacity,
-        genderCategory: data.genderCategory,
-        status: normStatus,
-      },
-      include: {
-        floor: {
-          include: {
-            block: { include: { hostel: true } },
+    const created = await prisma.$transaction(async (tx) => {
+      const room = await tx.room.create({
+        data: {
+          floorId,
+          roomNumber,
+          roomType,
+          capacity,
+          genderCategory: data.genderCategory,
+          status: normStatus,
+        },
+        include: {
+          floor: {
+            include: {
+              block: { include: { hostel: true } },
+            },
           },
         },
-      },
+      });
+
+      // Atomically create default beds for this room
+      const bedChars = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
+      for (let i = 0; i < capacity; i++) {
+        await tx.bed.create({
+          data: {
+            roomId: room.id,
+            bedNumber: `${roomNumber}-${bedChars[i] || i + 1}`,
+            status: 'AVAILABLE',
+          },
+        });
+      }
+
+      // Atomically create default room assets
+      const defaultAssetTypes = [
+        { assetType: 'Bed', quantity: capacity },
+        { assetType: 'Study Table', quantity: capacity },
+        { assetType: 'Chair', quantity: capacity },
+        { assetType: 'Cupboard', quantity: capacity },
+        { assetType: 'Ceiling Fan', quantity: 1 },
+        { assetType: 'Tube Light', quantity: 2 },
+      ];
+
+      for (const item of defaultAssetTypes) {
+        await tx.roomAsset.create({
+          data: {
+            roomId: room.id,
+            assetType: item.assetType,
+            quantity: item.quantity,
+            condition: 'GOOD',
+          },
+        });
+      }
+
+      return room;
     });
 
-    // Create default beds for this room
-    const bedChars = ['A', 'B', 'C', 'D', 'E', 'F'];
-    for (let i = 0; i < data.capacity; i++) {
-      await prisma.bed.create({
-        data: {
-          roomId: created.id,
-          bedNumber: `${data.roomNumber}-${bedChars[i] || i + 1}`,
-          status: 'AVAILABLE',
-        },
-      });
-    }
-
-    // Create default room assets
-    const defaultAssetTypes = [
-      { assetType: 'Bed', quantity: data.capacity },
-      { assetType: 'Study Table', quantity: data.capacity },
-      { assetType: 'Chair', quantity: data.capacity },
-      { assetType: 'Cupboard', quantity: data.capacity },
-      { assetType: 'Ceiling Fan', quantity: 1 },
-      { assetType: 'Tube Light', quantity: 2 },
-    ];
-
-    for (const item of defaultAssetTypes) {
-      await prisma.roomAsset.create({
-        data: {
-          roomId: created.id,
-          assetType: item.assetType,
-          quantity: item.quantity,
-          condition: 'GOOD',
-        },
-      });
-    }
-
     const room = await getRoomById(created.id);
-    return room!;
+    if (!room) {
+      throw new DatabaseError('Room created successfully but could not be re-queried.');
+    }
+    return room;
   } catch (error) {
-    console.warn('DB createRoom failed, using memory store:', error);
+    if (error instanceof Prisma.PrismaClientKnownRequestError) {
+      if (error.code === 'P2002') {
+        throw new ConflictError(`Room number "${roomNumber}" already exists on this floor.`);
+      }
+      if (error.code === 'P2003') {
+        throw new NotFoundError(`Referenced floor with ID "${floorId}" does not exist.`);
+      }
+    }
+
+    if (!isDemoFallbackAllowed()) {
+      throw error;
+    }
+
+    console.warn('DB createRoom unreachable, using memory store:', error);
     const newRoom: MemoryRoom = {
-      id: `rm-${data.roomNumber}`,
-      floorId: data.floorId,
-      roomNumber: data.roomNumber,
-      roomType: data.roomType,
-      capacity: data.capacity,
+      id: `rm-${roomNumber}`,
+      floorId,
+      roomNumber,
+      roomType,
+      capacity,
       genderCategory: data.genderCategory,
       status: normStatus,
       createdAt: new Date().toISOString(),
@@ -1415,21 +1596,21 @@ export async function createRoom(data: {
 
     // Create beds in memory
     const bedChars = ['A', 'B', 'C', 'D', 'E', 'F'];
-    for (let i = 0; i < data.capacity; i++) {
+    for (let i = 0; i < capacity; i++) {
       memoryBeds.push({
         id: `bed-${newRoom.id}-${i}`,
         roomId: newRoom.id,
-        bedNumber: `${data.roomNumber}-${bedChars[i] || i + 1}`,
+        bedNumber: `${roomNumber}-${bedChars[i] || i + 1}`,
         status: 'AVAILABLE',
       });
     }
 
     // Create assets in memory
     const defaultAssetTypes = [
-      { assetType: 'Bed', quantity: data.capacity },
-      { assetType: 'Study Table', quantity: data.capacity },
-      { assetType: 'Chair', quantity: data.capacity },
-      { assetType: 'Cupboard', quantity: data.capacity },
+      { assetType: 'Bed', quantity: capacity },
+      { assetType: 'Study Table', quantity: capacity },
+      { assetType: 'Chair', quantity: capacity },
+      { assetType: 'Cupboard', quantity: capacity },
       { assetType: 'Ceiling Fan', quantity: 1 },
       { assetType: 'Tube Light', quantity: 2 },
     ];
@@ -1465,14 +1646,15 @@ export async function updateRoom(
   const normStatus = data.status
     ? (data.status.toUpperCase().replace(/\s+/g, '_') as any)
     : undefined;
+  const capacity = data.capacity !== undefined ? validateCapacity(data.capacity, 'Room capacity') : undefined;
 
   try {
     await prisma.room.update({
       where: { id },
       data: {
-        ...(data.roomNumber && { roomNumber: data.roomNumber }),
-        ...(data.roomType && { roomType: data.roomType }),
-        ...(data.capacity && { capacity: data.capacity }),
+        ...(data.roomNumber && { roomNumber: data.roomNumber.trim() }),
+        ...(data.roomType && { roomType: data.roomType.trim() }),
+        ...(capacity !== undefined && { capacity }),
         ...(data.genderCategory !== undefined && { genderCategory: data.genderCategory }),
         ...(normStatus && { status: normStatus }),
         ...(data.maintenanceReason !== undefined && { maintenanceReason: data.maintenanceReason }),
@@ -1481,13 +1663,26 @@ export async function updateRoom(
 
     return await getRoomById(id);
   } catch (error) {
-    console.warn('DB updateRoom failed, using memory store:', error);
+    if (error instanceof Prisma.PrismaClientKnownRequestError) {
+      if (error.code === 'P2025') {
+        throw new NotFoundError(`Room with ID "${id}" was not found.`);
+      }
+      if (error.code === 'P2002') {
+        throw new ConflictError(`Room number is already in use on this floor.`);
+      }
+    }
+
+    if (!isDemoFallbackAllowed()) {
+      throw error;
+    }
+
+    console.warn('DB updateRoom unreachable, using memory store:', error);
     const existing = memoryRooms.find((r) => r.id === id || r.roomNumber === id);
     if (!existing) return null;
 
-    if (data.roomNumber) existing.roomNumber = data.roomNumber;
-    if (data.roomType) existing.roomType = data.roomType;
-    if (data.capacity) existing.capacity = data.capacity;
+    if (data.roomNumber) existing.roomNumber = data.roomNumber.trim();
+    if (data.roomType) existing.roomType = data.roomType.trim();
+    if (capacity !== undefined) existing.capacity = capacity;
     if (data.genderCategory !== undefined) existing.genderCategory = data.genderCategory;
     if (normStatus) existing.status = normStatus;
     if (data.maintenanceReason !== undefined) existing.maintenanceReason = data.maintenanceReason;
@@ -1574,14 +1769,17 @@ export async function addRoomAsset(data: {
   notes?: string;
   lastInspectedAt?: string | Date;
 }): Promise<RoomAssetItem> {
+  const roomId = validateRequiredString(data.roomId, 'Room ID');
+  const assetType = validateRequiredString(data.assetType, 'Asset type');
+  const quantity = validatePositiveNumber(data.quantity, 'Asset quantity');
   const normCond = (data.condition.toUpperCase().replace(/\s+/g, '_') as any) || 'GOOD';
 
   try {
     const created = await prisma.roomAsset.create({
       data: {
-        roomId: data.roomId,
-        assetType: data.assetType,
-        quantity: data.quantity,
+        roomId,
+        assetType,
+        quantity,
         condition: normCond,
         serialNumber: data.serialNumber,
         notes: data.notes,
@@ -1589,7 +1787,7 @@ export async function addRoomAsset(data: {
       },
     });
 
-    return {
+    const item: RoomAssetItem = {
       id: created.id,
       roomId: created.roomId,
       assetType: created.assetType,
@@ -1599,13 +1797,36 @@ export async function addRoomAsset(data: {
       lastInspectedAt: created.lastInspectedAt?.toISOString(),
       notes: created.notes || undefined,
     };
+
+    memoryAssets.push({
+      id: created.id,
+      roomId: created.roomId,
+      assetType: created.assetType,
+      quantity: created.quantity,
+      condition: created.condition as any,
+      serialNumber: created.serialNumber || undefined,
+      notes: created.notes || undefined,
+      lastInspectedAt: created.lastInspectedAt?.toISOString(),
+      createdAt: created.createdAt.toISOString(),
+      updatedAt: created.updatedAt.toISOString(),
+    });
+
+    return item;
   } catch (error) {
-    console.warn('DB addRoomAsset failed, using memory store:', error);
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003') {
+      throw new NotFoundError(`Referenced room with ID "${roomId}" does not exist.`);
+    }
+
+    if (!isDemoFallbackAllowed()) {
+      throw error;
+    }
+
+    console.warn('DB addRoomAsset unreachable, using memory store:', error);
     const newAsset: MemoryRoomAsset = {
       id: `asset-${Date.now()}`,
-      roomId: data.roomId,
-      assetType: data.assetType,
-      quantity: data.quantity,
+      roomId,
+      assetType,
+      quantity,
       condition: normCond,
       serialNumber: data.serialNumber,
       notes: data.notes,
@@ -1642,13 +1863,14 @@ export async function updateRoomAsset(
   const normCond = data.condition
     ? (data.condition.toUpperCase().replace(/\s+/g, '_') as any)
     : undefined;
+  const quantity = data.quantity !== undefined ? validatePositiveNumber(data.quantity, 'Asset quantity') : undefined;
 
   try {
     const updated = await prisma.roomAsset.update({
       where: { id: assetId },
       data: {
-        ...(data.assetType && { assetType: data.assetType }),
-        ...(data.quantity && { quantity: data.quantity }),
+        ...(data.assetType && { assetType: data.assetType.trim() }),
+        ...(quantity !== undefined && { quantity }),
         ...(normCond && { condition: normCond }),
         ...(data.serialNumber !== undefined && { serialNumber: data.serialNumber }),
         ...(data.notes !== undefined && { notes: data.notes }),
@@ -1669,16 +1891,26 @@ export async function updateRoomAsset(
       notes: updated.notes || undefined,
     };
   } catch (error) {
-    console.warn('DB updateRoomAsset failed, using memory store:', error);
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+      throw new NotFoundError(`Room asset with ID "${assetId}" was not found.`);
+    }
+
+    if (!isDemoFallbackAllowed()) {
+      throw error;
+    }
+
+    console.warn('DB updateRoomAsset unreachable, using memory store:', error);
     const existing = memoryAssets.find((a) => a.id === assetId);
     if (!existing) return null;
 
-    if (data.assetType) existing.assetType = data.assetType;
-    if (data.quantity) existing.quantity = data.quantity;
+    if (data.assetType) existing.assetType = data.assetType.trim();
+    if (quantity !== undefined) existing.quantity = quantity;
     if (normCond) existing.condition = normCond;
     if (data.serialNumber !== undefined) existing.serialNumber = data.serialNumber;
     if (data.notes !== undefined) existing.notes = data.notes;
-    if (data.lastInspectedAt) existing.lastInspectedAt = new Date(data.lastInspectedAt).toISOString();
+    if (data.lastInspectedAt) {
+      existing.lastInspectedAt = new Date(data.lastInspectedAt).toISOString();
+    }
     existing.updatedAt = new Date().toISOString();
 
     return {
@@ -1842,17 +2074,33 @@ export async function allocateStudent(params: {
   // Perform allocation
   try {
     if (dbStudent) {
+      // Check if student already has an active allocation in DB
+      const existingDbAlloc = await prisma.roomAllocation.findFirst({
+        where: {
+          studentId: dbStudent.id,
+          status: 'ACTIVE',
+        },
+      });
+
+      if (existingDbAlloc) {
+        return {
+          success: false,
+          message: `Student ${studentRecord.firstName} ${studentRecord.lastName} (${studentRecord.studentId}) is already actively allocated to a room in the database.`,
+        };
+      }
+
       const dbBed = await prisma.bed.findFirst({
         where: { roomId: room.id, status: 'AVAILABLE' },
       });
 
       if (dbBed) {
-        await prisma.$transaction([
-          prisma.bed.update({
+        await prisma.$transaction(async (tx) => {
+          await tx.bed.update({
             where: { id: dbBed.id },
             data: { status: 'OCCUPIED' },
-          }),
-          prisma.roomAllocation.create({
+          });
+
+          await tx.roomAllocation.create({
             data: {
               studentId: dbStudent.id,
               bedId: dbBed.id,
@@ -1860,12 +2108,36 @@ export async function allocateStudent(params: {
               reason,
               allocatedById,
             },
-          }),
-        ]);
+          });
+
+          // Check remaining available beds in the room
+          const availableBeds = await tx.bed.count({
+            where: { roomId: room.id, status: 'AVAILABLE' },
+          });
+          const newRoomStatus = availableBeds === 0 ? 'OCCUPIED' : 'PARTIALLY_OCCUPIED';
+          await tx.room.update({
+            where: { id: room.id },
+            data: { status: newRoomStatus as any },
+          });
+
+          // Create audit log entry
+          await tx.auditLog.create({
+            data: {
+              action: 'ROOM_ALLOCATION',
+              entity: 'RoomAllocation',
+              entityId: room.id,
+              userId: allocatedById || 'SYSTEM',
+              description: `Allocated student ${studentRecord.firstName} ${studentRecord.lastName} (${studentRecord.studentId}) to Room ${room.roomNumber} (Bed: ${dbBed.bedNumber})`,
+            },
+          });
+        });
       }
     }
   } catch (err) {
-    console.warn('DB allocation transaction failed, proceeding with memory update:', err);
+    if (!isDemoFallbackAllowed()) {
+      throw err;
+    }
+    console.warn('DB allocation transaction unreachable, proceeding with memory update:', err);
   }
 
   // Update memory bed status
@@ -1940,28 +2212,61 @@ export async function deallocateStudent(params: {
     return { success: false, message: 'No active room allocation found for this student.' };
   }
 
-  // Update in DB if applicable
+  // Update in DB with atomic transaction
   try {
-    await prisma.roomAllocation.updateMany({
+    const activeDbAlloc = await prisma.roomAllocation.findFirst({
       where: {
-        OR: [{ id: alloc.id }, { student: { studentId } }],
+        OR: [{ id: alloc.id }, { student: { studentId } }, { student: { id: studentId } }],
         status: 'ACTIVE',
       },
-      data: {
-        status: 'VACATED',
-        vacatedAt: new Date(),
-        reason: reason || 'Student vacated room',
-      },
+      include: { bed: true },
     });
 
-    if (alloc.bedId) {
-      await prisma.bed.update({
-        where: { id: alloc.bedId },
-        data: { status: 'AVAILABLE' },
+    if (activeDbAlloc) {
+      await prisma.$transaction(async (tx) => {
+        await tx.roomAllocation.update({
+          where: { id: activeDbAlloc.id },
+          data: {
+            status: 'VACATED',
+            vacatedAt: new Date(),
+            reason: reason || 'Student vacated room',
+          },
+        });
+
+        if (activeDbAlloc.bedId) {
+          await tx.bed.update({
+            where: { id: activeDbAlloc.bedId },
+            data: { status: 'AVAILABLE' },
+          });
+
+          // Recalculate room occupancy
+          const roomId = activeDbAlloc.bed.roomId;
+          const occupiedCount = await tx.bed.count({
+            where: { roomId, status: 'OCCUPIED' },
+          });
+          const newRoomStatus = occupiedCount === 0 ? 'VACANT' : 'PARTIALLY_OCCUPIED';
+          await tx.room.update({
+            where: { id: roomId },
+            data: { status: newRoomStatus as any },
+          });
+        }
+
+        await tx.auditLog.create({
+          data: {
+            action: 'ROOM_DEALLOCATION',
+            entity: 'RoomAllocation',
+            entityId: activeDbAlloc.id,
+            userId: params.deallocatedById || 'SYSTEM',
+            description: `Deallocated student (${studentId}) from room. Bed is now available.`,
+          },
+        });
       });
     }
   } catch (err) {
-    console.warn('DB deallocation failed:', err);
+    if (!isDemoFallbackAllowed()) {
+      throw err;
+    }
+    console.warn('DB deallocation unreachable, falling back to memory store:', err);
   }
 
   alloc.status = 'VACATED';
@@ -1978,18 +2283,285 @@ export async function deallocateStudent(params: {
 }
 
 // ==========================================
-// ROOM CHANGE REQUEST SERVICES
+// ROOM CHANGE & BED ALLOCATION APPLICATION SERVICES
 // ==========================================
+
+const NEW_BED_MARKER = '[NEW_BED_ALLOCATION]';
+const PREF_BED_REGEX = /\[PREF_BED:([^\]]+)\]/;
+
+function buildApplicationComment(
+  userComment: string | undefined,
+  isNewAllocation: boolean,
+  preferredBedId?: string
+): string | undefined {
+  const parts: string[] = [];
+  if (isNewAllocation) parts.push(NEW_BED_MARKER);
+  if (preferredBedId) parts.push(`[PREF_BED:${preferredBedId}]`);
+  if (userComment && userComment.trim()) parts.push(userComment.trim());
+  return parts.length > 0 ? parts.join(' ') : undefined;
+}
+
+function parseApplicationComment(comment?: string | null): {
+  isNewAllocation: boolean;
+  preferredBedId?: string;
+  cleanComment?: string;
+} {
+  if (!comment) return { isNewAllocation: false };
+  const isNewAllocation = comment.includes(NEW_BED_MARKER);
+  const bedMatch = comment.match(PREF_BED_REGEX);
+  const preferredBedId = bedMatch?.[1];
+  const clean = comment
+    .replace(NEW_BED_MARKER, '')
+    .replace(PREF_BED_REGEX, '')
+    .trim();
+  return {
+    isNewAllocation,
+    preferredBedId,
+    cleanComment: clean || undefined,
+  };
+}
+
+function isGenderCompatible(studentGender?: string | null, roomGender?: string | null): boolean {
+  if (!studentGender || !roomGender) return true;
+  const sg = studentGender.toLowerCase();
+  const rg = roomGender.toLowerCase();
+  if (rg === 'co-ed' || rg === 'coed' || rg === 'any') return true;
+  if (sg === 'male' && (rg === 'girls' || rg === 'female')) return false;
+  if (sg === 'female' && (rg === 'boys' || rg === 'male')) return false;
+  return true;
+}
+
+async function recalculateRoomStatusTx(tx: any, roomId: string) {
+  const room = await tx.room.findUnique({
+    where: { id: roomId },
+    include: { beds: true },
+  });
+  if (!room) return;
+  const normStatus = String(room.status).toUpperCase();
+  if (normStatus === 'MAINTENANCE' || normStatus === 'RESERVED' || normStatus === 'BLOCKED') {
+    return;
+  }
+  const occupiedCount = room.beds.filter((b: any) => b.status === 'OCCUPIED').length;
+  const nextStatus =
+    occupiedCount === 0
+      ? 'VACANT'
+      : occupiedCount < room.capacity
+        ? 'PARTIALLY_OCCUPIED'
+        : 'OCCUPIED';
+  if (nextStatus !== room.status) {
+    await tx.room.update({
+      where: { id: roomId },
+      data: { status: nextStatus },
+    });
+  }
+}
 
 export async function submitRoomChangeRequest(params: {
   studentId: string;
   preferredRoomId: string;
+  preferredBedId?: string;
+  requestType?: 'BED_ALLOCATION' | 'ROOM_CHANGE';
   reason: string;
   comment?: string;
 }): Promise<{ success: boolean; message: string; request?: RoomChangeRequestItem }> {
-  const { studentId, preferredRoomId, reason, comment } = params;
+  const { studentId, preferredRoomId, preferredBedId, requestType, reason, comment } = params;
 
-  // 1. Verify student has active allocation
+  try {
+    // 1. Resolve student & active allocation from PostgreSQL
+    const dbStudent = await prisma.student.findFirst({
+      where: {
+        OR: [{ id: studentId }, { userId: studentId }, { studentId }],
+      },
+      include: {
+        user: true,
+        roomAllocations: {
+          where: { status: 'ACTIVE' },
+          include: {
+            bed: {
+              include: {
+                room: {
+                  include: {
+                    floor: { include: { block: { include: { hostel: true } } } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (dbStudent) {
+      const activeAlloc = dbStudent.roomAllocations[0];
+
+      // Check existing pending request in DB
+      const existingPending = await prisma.roomChangeRequest.findFirst({
+        where: { studentId: dbStudent.id, status: 'PENDING' },
+      });
+      if (existingPending) {
+        return {
+          success: false,
+          message: 'You already have an active pending room change request in review.',
+        };
+      }
+
+      // Resolve preferred target room in DB
+      const targetRoom = await prisma.room.findFirst({
+        where: {
+          OR: [{ id: preferredRoomId }, { roomNumber: preferredRoomId }],
+        },
+        include: {
+          beds: true,
+          floor: { include: { block: { include: { hostel: true } } } },
+        },
+      });
+
+      if (!targetRoom) {
+        return { success: false, message: 'Requested room does not exist.' };
+      }
+
+      const normTargetStatus = String(targetRoom.status).toUpperCase().replace(/\s+/g, '_');
+      if (normTargetStatus === 'MAINTENANCE' || normTargetStatus === 'BLOCKED') {
+        return {
+          success: false,
+          message: `Requested room is currently unavailable (${targetRoom.status}).`,
+        };
+      }
+
+      const targetGender =
+        targetRoom.genderCategory ||
+        targetRoom.floor.block.genderCategory ||
+        targetRoom.floor.block.hostel.genderCategory;
+      if (!isGenderCompatible(dbStudent.gender, targetGender)) {
+        return {
+          success: false,
+          message: `Gender policy mismatch: ${dbStudent.gender} resident cannot apply for ${targetGender} room.`,
+        };
+      }
+
+      const availableBeds = targetRoom.beds.filter((b) => b.status === 'AVAILABLE');
+      if (availableBeds.length === 0) {
+        return {
+          success: false,
+          message: `Room ${targetRoom.roomNumber} is currently at FULL capacity.`,
+        };
+      }
+
+      let chosenBed = preferredBedId
+        ? targetRoom.beds.find((b) => b.id === preferredBedId || b.bedNumber === preferredBedId)
+        : undefined;
+      if (preferredBedId && (!chosenBed || chosenBed.status !== 'AVAILABLE')) {
+        return {
+          success: false,
+          message: 'Selected preferred bed is no longer available.',
+        };
+      }
+
+      if (activeAlloc && activeAlloc.bed.roomId === targetRoom.id) {
+        return {
+          success: false,
+          message: 'Preferred room cannot be the same as your currently allocated room.',
+        };
+      }
+
+      const isNewAlloc = !activeAlloc;
+      if (isNewAlloc && requestType !== 'BED_ALLOCATION') {
+        return {
+          success: false,
+          message: 'You must have an active room allocation before requesting a room change.',
+        };
+      }
+
+      const storedComment = buildApplicationComment(
+        comment,
+        isNewAlloc,
+        chosenBed?.id
+      );
+
+      const created = await prisma.$transaction(
+        async (tx) => {
+          const reqRecord = await tx.roomChangeRequest.create({
+            data: {
+              studentId: dbStudent.id,
+              currentRoomId: activeAlloc ? activeAlloc.bed.roomId : targetRoom.id,
+              currentBedId: activeAlloc ? activeAlloc.bedId : null,
+              preferredRoomId: targetRoom.id,
+              reason: reason.trim(),
+              comment: storedComment || null,
+              status: 'PENDING',
+            },
+            include: {
+              student: true,
+              currentRoom: {
+                include: { floor: { include: { block: { include: { hostel: true } } } } },
+              },
+              preferredRoom: {
+                include: { floor: { include: { block: { include: { hostel: true } } } } },
+              },
+            },
+          });
+
+          await tx.auditLog.create({
+            data: {
+              action: isNewAlloc ? 'BED_ALLOCATION_APPLIED' : 'ROOM_CHANGE_REQUESTED',
+              entity: 'RoomChangeRequest',
+              entityId: reqRecord.id,
+              userId: dbStudent.userId,
+              description: isNewAlloc
+                ? `Applied for new bed allocation in ${targetRoom.floor.block.hostel.name} Room ${targetRoom.roomNumber}`
+                : `Requested transfer from Room ${activeAlloc.bed.room.roomNumber} to Room ${targetRoom.roomNumber}`,
+            },
+          });
+
+          return reqRecord;
+        },
+        { maxWait: 10000, timeout: 15000 }
+      );
+
+      return {
+        success: true,
+        message: isNewAlloc
+          ? 'Bed allocation application submitted successfully and queued for warden approval.'
+          : 'Room change request submitted successfully and queued for warden review.',
+        request: {
+          id: created.id,
+          studentId: created.studentId,
+          studentName: `${created.student.firstName} ${created.student.lastName}`,
+          studentRegNo: created.student.studentId,
+          department: created.student.department,
+          academicYear: created.student.academicYear,
+          requestType: isNewAlloc ? 'BED_ALLOCATION' : 'ROOM_CHANGE',
+          currentRoomId: isNewAlloc ? '' : created.currentRoomId,
+          currentRoomNumber: isNewAlloc ? 'Unallocated' : created.currentRoom.roomNumber,
+          currentHostelName: isNewAlloc ? 'New Applicant' : created.currentRoom.floor.block.hostel.name,
+          currentBlockName: isNewAlloc ? undefined : created.currentRoom.floor.block.name,
+          currentBedNumber: isNewAlloc ? 'None' : activeAlloc?.bed.bedNumber || 'Current Bed',
+          preferredRoomId: created.preferredRoomId,
+          preferredRoomNumber: created.preferredRoom.roomNumber,
+          preferredHostelName: created.preferredRoom.floor.block.hostel.name,
+          preferredBlockName: created.preferredRoom.floor.block.name,
+          preferredBedId: chosenBed?.id,
+          preferredBedNumber: chosenBed?.bedNumber,
+          reason: created.reason,
+          comment: parseApplicationComment(created.comment).cleanComment,
+          status: created.status as any,
+          createdAt: created.createdAt.toISOString(),
+          updatedAt: created.updatedAt.toISOString(),
+        },
+      };
+    }
+  } catch (err) {
+    if (!isDemoFallbackAllowed()) {
+      throw err;
+    }
+    console.warn('DB submitRoomChangeRequest failed, falling back to memory store:', err);
+  }
+
+  if (!isDemoFallbackAllowed()) {
+    throw new NotFoundError('Student record not found in database.');
+  }
+
+  // Memory fallback (dev with ENABLE_DEMO_FALLBACK=true only)
   const student = findStudent(studentId);
   const activeAlloc = memoryAllocations.find(
     (a) =>
@@ -2000,22 +2572,20 @@ export async function submitRoomChangeRequest(params: {
       a.status === 'ACTIVE'
   );
 
-  if (!activeAlloc) {
+  if (!activeAlloc && requestType !== 'BED_ALLOCATION') {
     return {
       success: false,
       message: 'You must have an active room allocation before requesting a room change.',
     };
   }
 
-  // 2. Cannot request same room
-  if (activeAlloc.roomId === preferredRoomId) {
+  if (activeAlloc && activeAlloc.roomId === preferredRoomId) {
     return {
       success: false,
       message: 'Preferred room cannot be the same as your currently allocated room.',
     };
   }
 
-  // 3. Verify target room exists
   const targetRoom = await getRoomById(preferredRoomId);
   if (!targetRoom) {
     return { success: false, message: 'Requested room does not exist.' };
@@ -2029,13 +2599,11 @@ export async function submitRoomChangeRequest(params: {
     };
   }
 
-  // 4. Check for existing pending request
   const existingPending = memoryRoomChanges.find(
     (rc) =>
-      (rc.studentId === activeAlloc.studentId || rc.studentRegNo === activeAlloc.studentRegNo) &&
+      (rc.studentId === (activeAlloc?.studentId || studentId)) &&
       rc.status === 'PENDING'
   );
-
   if (existingPending) {
     return {
       success: false,
@@ -2043,36 +2611,18 @@ export async function submitRoomChangeRequest(params: {
     };
   }
 
-  const currentRoom = await getRoomById(activeAlloc.roomId);
-  const curBed = memoryBeds.find((b) => b.id === activeAlloc.bedId);
-
-  // Create in DB if possible
-  let dbRequestId: string | undefined;
-  try {
-    const created = await prisma.roomChangeRequest.create({
-      data: {
-        studentId: activeAlloc.studentId,
-        currentRoomId: activeAlloc.roomId,
-        currentBedId: activeAlloc.bedId,
-        preferredRoomId: targetRoom.id,
-        reason,
-        comment,
-        status: 'PENDING',
-      },
-    });
-    dbRequestId = created.id;
-  } catch (err) {
-    console.warn('DB room change request creation failed, using memory store:', err);
-  }
-
+  const currentRoom = activeAlloc ? await getRoomById(activeAlloc.roomId) : null;
+  const curBed = activeAlloc ? memoryBeds.find((b) => b.id === activeAlloc.bedId) : null;
   const newRequest: MemoryRoomChange = {
-    id: dbRequestId || `rc-${Date.now()}`,
-    studentId: activeAlloc.studentId,
-    studentName: activeAlloc.studentName,
-    studentRegNo: activeAlloc.studentRegNo,
-    department: activeAlloc.department,
-    currentRoomId: activeAlloc.roomId,
-    currentBedId: activeAlloc.bedId,
+    id: `rc-${Date.now()}`,
+    studentId: activeAlloc?.studentId || student?.id || studentId,
+    studentName:
+      activeAlloc?.studentName ||
+      (student ? `${student.firstName} ${student.lastName}` : 'Student'),
+    studentRegNo: activeAlloc?.studentRegNo || student?.studentId || studentId,
+    department: activeAlloc?.department || student?.department || 'General',
+    currentRoomId: activeAlloc?.roomId || targetRoom.id,
+    currentBedId: activeAlloc?.bedId,
     preferredRoomId: targetRoom.id,
     reason,
     comment,
@@ -2082,32 +2632,31 @@ export async function submitRoomChangeRequest(params: {
   };
   memoryRoomChanges.unshift(newRequest);
 
-  const requestItem: RoomChangeRequestItem = {
-    id: newRequest.id,
-    studentId: newRequest.studentId,
-    studentName: newRequest.studentName,
-    studentRegNo: newRequest.studentRegNo,
-    department: newRequest.department,
-    currentRoomId: currentRoom?.id || activeAlloc.roomId,
-    currentRoomNumber: currentRoom?.roomNumber || 'Current Room',
-    currentHostelName: currentRoom?.hostelName,
-    currentBlockName: currentRoom?.block,
-    currentBedNumber: curBed?.bedNumber || 'Bed-A',
-    preferredRoomId: targetRoom.id,
-    preferredRoomNumber: targetRoom.roomNumber,
-    preferredHostelName: targetRoom.hostelName,
-    preferredBlockName: targetRoom.block,
-    reason: newRequest.reason,
-    comment: newRequest.comment,
-    status: 'PENDING',
-    createdAt: newRequest.createdAt,
-    updatedAt: newRequest.updatedAt,
-  };
-
   return {
     success: true,
-    message: 'Room change request submitted successfully and queued for warden review.',
-    request: requestItem,
+    message: 'Request submitted successfully and queued for warden review.',
+    request: {
+      id: newRequest.id,
+      studentId: newRequest.studentId,
+      studentName: newRequest.studentName,
+      studentRegNo: newRequest.studentRegNo,
+      department: newRequest.department,
+      requestType: activeAlloc ? 'ROOM_CHANGE' : 'BED_ALLOCATION',
+      currentRoomId: activeAlloc ? currentRoom?.id || activeAlloc.roomId : '',
+      currentRoomNumber: activeAlloc ? currentRoom?.roomNumber || 'Current Room' : 'Unallocated',
+      currentHostelName: activeAlloc ? currentRoom?.hostelName : 'New Applicant',
+      currentBlockName: currentRoom?.block,
+      currentBedNumber: activeAlloc ? curBed?.bedNumber || 'Bed-A' : 'None',
+      preferredRoomId: targetRoom.id,
+      preferredRoomNumber: targetRoom.roomNumber,
+      preferredHostelName: targetRoom.hostelName,
+      preferredBlockName: targetRoom.block,
+      reason: newRequest.reason,
+      comment: newRequest.comment,
+      status: 'PENDING',
+      createdAt: newRequest.createdAt,
+      updatedAt: newRequest.updatedAt,
+    },
   };
 }
 
@@ -2139,6 +2688,7 @@ export async function listRoomChangeRequests(filters?: {
         },
         preferredRoom: {
           include: {
+            beds: true,
             floor: { include: { block: { include: { hostel: true } } } },
           },
         },
@@ -2147,33 +2697,56 @@ export async function listRoomChangeRequests(filters?: {
       orderBy: { createdAt: 'desc' },
     });
 
-    if (dbRequests && dbRequests.length > 0) {
-      return dbRequests.map((r) => ({
+    const bedIds = dbRequests
+      .map((r) => r.currentBedId)
+      .filter((id): id is string => Boolean(id));
+    const currentBeds =
+      bedIds.length > 0
+        ? await prisma.bed.findMany({ where: { id: { in: bedIds } } })
+        : [];
+    const bedMap = new Map(currentBeds.map((b) => [b.id, b.bedNumber]));
+
+    return dbRequests.map((r) => {
+      const parsed = parseApplicationComment(r.comment);
+      const isNewAlloc = parsed.isNewAllocation || !r.currentBedId;
+      const prefBed = parsed.preferredBedId
+        ? r.preferredRoom.beds.find((b) => b.id === parsed.preferredBedId)
+        : undefined;
+
+      return {
         id: r.id,
         studentId: r.studentId,
         studentName: `${r.student.firstName} ${r.student.lastName}`,
         studentRegNo: r.student.studentId,
         department: r.student.department,
         academicYear: r.student.academicYear,
-        currentRoomId: r.currentRoomId,
-        currentRoomNumber: r.currentRoom.roomNumber,
-        currentHostelName: r.currentRoom.floor.block.hostel.name,
-        currentBlockName: r.currentRoom.floor.block.name,
-        currentBedNumber: r.currentBedId || 'Current Bed',
+        requestType: isNewAlloc ? 'BED_ALLOCATION' : 'ROOM_CHANGE',
+        currentRoomId: isNewAlloc ? '' : r.currentRoomId,
+        currentRoomNumber: isNewAlloc ? 'Unallocated' : r.currentRoom.roomNumber,
+        currentHostelName: isNewAlloc ? 'New Applicant' : r.currentRoom.floor.block.hostel.name,
+        currentBlockName: isNewAlloc ? undefined : r.currentRoom.floor.block.name,
+        currentBedNumber: isNewAlloc
+          ? 'None'
+          : (r.currentBedId && bedMap.get(r.currentBedId)) || 'Current Bed',
         preferredRoomId: r.preferredRoomId,
         preferredRoomNumber: r.preferredRoom.roomNumber,
         preferredHostelName: r.preferredRoom.floor.block.hostel.name,
         preferredBlockName: r.preferredRoom.floor.block.name,
+        preferredBedId: prefBed?.id,
+        preferredBedNumber: prefBed?.bedNumber,
         reason: r.reason,
-        comment: r.comment || undefined,
+        comment: parsed.cleanComment,
         status: r.status as any,
         wardenRemarks: r.wardenRemarks || undefined,
         reviewedByName: r.reviewedBy?.name || undefined,
         createdAt: r.createdAt.toISOString(),
         updatedAt: r.updatedAt.toISOString(),
-      }));
-    }
+      };
+    });
   } catch (err) {
+    if (!isDemoFallbackAllowed()) {
+      throw err;
+    }
     console.warn('DB listRoomChangeRequests failed, using memory store:', err);
   }
 
@@ -2238,11 +2811,188 @@ export async function reviewRoomChangeRequest(
 ): Promise<{ success: boolean; message: string; request?: RoomChangeRequestItem }> {
   const { decision, wardenId, wardenName, wardenRemarks } = params;
 
+  try {
+    const dbReq = await prisma.roomChangeRequest.findUnique({
+      where: { id: requestId },
+      include: {
+        student: true,
+        currentRoom: true,
+        preferredRoom: {
+          include: {
+            beds: true,
+            floor: { include: { block: { include: { hostel: true } } } },
+          },
+        },
+      },
+    });
+
+    if (dbReq) {
+      if (dbReq.status !== 'PENDING') {
+        return {
+          success: false,
+          message: `Request is already in ${dbReq.status} status and cannot be modified.`,
+        };
+      }
+
+      const parsed = parseApplicationComment(dbReq.comment);
+      const finalRemarks =
+        wardenRemarks ||
+        (decision === 'APPROVED'
+          ? 'Approved after review of eligibility and room availability.'
+          : `Request ${decision.toLowerCase()} by hostel administration.`);
+
+      if (decision === 'APPROVED') {
+        const normTargetStatus = String(dbReq.preferredRoom.status).toUpperCase().replace(/\s+/g, '_');
+        if (normTargetStatus === 'MAINTENANCE' || normTargetStatus === 'BLOCKED') {
+          return {
+            success: false,
+            message: `Cannot approve request: Target Room ${dbReq.preferredRoom.roomNumber} is currently unavailable (${dbReq.preferredRoom.status}).`,
+          };
+        }
+
+        const availableBeds = dbReq.preferredRoom.beds.filter((b) => b.status === 'AVAILABLE');
+        const chosenBed =
+          (parsed.preferredBedId
+            ? availableBeds.find((b) => b.id === parsed.preferredBedId)
+            : undefined) || availableBeds[0];
+
+        if (!chosenBed) {
+          return {
+            success: false,
+            message: `Cannot approve request: Target Room ${dbReq.preferredRoom.roomNumber} is at full capacity.`,
+          };
+        }
+
+        await prisma.$transaction(
+          async (tx) => {
+            // 1. Update request
+            await tx.roomChangeRequest.update({
+              where: { id: requestId },
+              data: {
+                status: 'APPROVED',
+                wardenRemarks: finalRemarks,
+                reviewedById: wardenId,
+              },
+            });
+
+            // 2. Vacate/transfer previous active allocation if student had one
+            const prevDbAlloc = await tx.roomAllocation.findFirst({
+              where: { studentId: dbReq.studentId, status: 'ACTIVE' },
+              include: { bed: true },
+            });
+
+            if (prevDbAlloc) {
+              await tx.roomAllocation.update({
+                where: { id: prevDbAlloc.id },
+                data: {
+                  status: 'TRANSFERRED',
+                  vacatedAt: new Date(),
+                  reason: `Transferred to Room ${dbReq.preferredRoom.roomNumber}: ${dbReq.reason}`,
+                },
+              });
+
+              await tx.bed.update({
+                where: { id: prevDbAlloc.bedId },
+                data: { status: 'AVAILABLE' },
+              });
+
+              await recalculateRoomStatusTx(tx, prevDbAlloc.bed.roomId);
+            }
+
+            // 3. Occupy target bed and create active allocation
+            await tx.bed.update({
+              where: { id: chosenBed.id },
+              data: { status: 'OCCUPIED' },
+            });
+
+            await tx.roomAllocation.create({
+              data: {
+                studentId: dbReq.studentId,
+                bedId: chosenBed.id,
+                status: 'ACTIVE',
+                reason: parsed.isNewAllocation
+                  ? `Approved bed allocation: ${dbReq.reason}`
+                  : `Approved room change: ${dbReq.reason}`,
+                allocatedById: wardenId,
+              },
+            });
+
+            await recalculateRoomStatusTx(tx, dbReq.preferredRoomId);
+
+            // 4. Audit Log
+            await tx.auditLog.create({
+              data: {
+                action: parsed.isNewAllocation ? 'BED_ALLOCATION_APPROVED' : 'ROOM_CHANGE_APPROVAL',
+                entity: 'RoomChangeRequest',
+                entityId: requestId,
+                userId: wardenId,
+                description: `Approved ${parsed.isNewAllocation ? 'bed allocation' : 'room change'} for ${dbReq.student.firstName} ${dbReq.student.lastName} (${dbReq.student.studentId}) -> Room ${dbReq.preferredRoom.roomNumber} (${chosenBed.bedNumber})`,
+              },
+            });
+          },
+          { maxWait: 10000, timeout: 15000 }
+        );
+
+        const requests = await listRoomChangeRequests();
+        const updatedItem = requests.find((r) => r.id === requestId);
+
+        return {
+          success: true,
+          message: `Application approved! ${dbReq.student.firstName} ${dbReq.student.lastName} allocated to Room ${dbReq.preferredRoom.roomNumber} (${chosenBed.bedNumber}).`,
+          request: updatedItem,
+        };
+      }
+
+      // REJECTED or CANCELLED
+      await prisma.$transaction(
+        async (tx) => {
+          await tx.roomChangeRequest.update({
+            where: { id: requestId },
+            data: {
+              status: decision as any,
+              wardenRemarks: finalRemarks,
+              ...(decision !== 'CANCELLED' && { reviewedById: wardenId }),
+            },
+          });
+
+          await tx.auditLog.create({
+            data: {
+              action: `ROOM_CHANGE_${decision}`,
+              entity: 'RoomChangeRequest',
+              entityId: requestId,
+              userId: wardenId,
+              description: `Application marked as ${decision} for student ${dbReq.student.firstName} ${dbReq.student.lastName} (${dbReq.student.studentId})`,
+            },
+          });
+        },
+        { maxWait: 10000, timeout: 15000 }
+      );
+
+      const requests = await listRoomChangeRequests();
+      const updatedItem = requests.find((r) => r.id === requestId);
+
+      return {
+        success: true,
+        message: `Application marked as ${decision}.`,
+        request: updatedItem,
+      };
+    }
+  } catch (err) {
+    if (!isDemoFallbackAllowed()) {
+      throw err;
+    }
+    console.warn('DB reviewRoomChangeRequest failed, checking memory store:', err);
+  }
+
+  if (!isDemoFallbackAllowed()) {
+    return { success: false, message: 'Room change request not found.' };
+  }
+
+  // Memory fallback
   const req = memoryRoomChanges.find((r) => r.id === requestId);
   if (!req) {
     return { success: false, message: 'Room change request not found.' };
   }
-
   if (req.status !== 'PENDING') {
     return {
       success: false,
@@ -2251,12 +3001,10 @@ export async function reviewRoomChangeRequest(
   }
 
   if (decision === 'APPROVED') {
-    // Check preferred room capacity
     const targetRoom = await getRoomById(req.preferredRoomId);
     if (!targetRoom) {
       return { success: false, message: 'Target room does not exist.' };
     }
-
     if (targetRoom.occupied >= targetRoom.capacity) {
       return {
         success: false,
@@ -2264,23 +3012,19 @@ export async function reviewRoomChangeRequest(
       };
     }
 
-    // 1. Mark previous active allocation as TRANSFERRED
     const prevAlloc = memoryAllocations.find(
       (a) =>
         (a.studentId === req.studentId || a.studentRegNo === req.studentRegNo) &&
         a.status === 'ACTIVE'
     );
-
     if (prevAlloc) {
       prevAlloc.status = 'TRANSFERRED';
       prevAlloc.vacatedAt = new Date().toISOString();
       prevAlloc.reason = `Transferred to Room ${targetRoom.roomNumber}: ${req.reason}`;
-
       const oldBed = memoryBeds.find((b) => b.id === prevAlloc.bedId);
       if (oldBed) oldBed.status = 'AVAILABLE';
     }
 
-    // 2. Allocate in target room
     const targetBeds = memoryBeds.filter((b) => b.roomId === targetRoom.id);
     let newBed = targetBeds.find((b) => b.status === 'AVAILABLE');
     if (!newBed) {
@@ -2295,7 +3039,7 @@ export async function reviewRoomChangeRequest(
       newBed.status = 'OCCUPIED';
     }
 
-    const newAlloc: MemoryAllocation = {
+    memoryAllocations.push({
       id: `alloc-${Date.now()}`,
       studentId: req.studentId,
       studentName: req.studentName,
@@ -2309,67 +3053,33 @@ export async function reviewRoomChangeRequest(
       reason: `Approved room change: ${req.reason}`,
       allocatedById: wardenId,
       allocatedByName: wardenName || 'Hostel Warden',
-    };
-    memoryAllocations.push(newAlloc);
+    });
 
-    // Update request state
     req.status = 'APPROVED';
     req.wardenRemarks = wardenRemarks || 'Approved after review of eligibility and room availability.';
     req.reviewedById = wardenId;
     req.reviewedByName = wardenName || 'Hostel Warden';
     req.updatedAt = new Date().toISOString();
 
-    // DB Transaction if available
-    try {
-      await prisma.roomChangeRequest.update({
-        where: { id: requestId },
-        data: {
-          status: 'APPROVED',
-          wardenRemarks: req.wardenRemarks,
-          reviewedById: wardenId,
-        },
-      });
-    } catch (err) {
-      console.warn('DB reviewRoomChangeRequest update failed:', err);
-    }
-
     const requests = await listRoomChangeRequests();
-    const updatedItem = requests.find((r) => r.id === req.id);
-
     return {
       success: true,
       message: `Room change request approved! Student ${req.studentName} transferred to Room ${targetRoom.roomNumber} (${newBed.bedNumber}).`,
-      request: updatedItem,
+      request: requests.find((r) => r.id === req.id),
     };
   }
 
-  // REJECTED or CANCELLED
   req.status = decision;
   req.wardenRemarks = wardenRemarks || `Request ${decision.toLowerCase()} by hostel administration.`;
   req.reviewedById = wardenId;
   req.reviewedByName = wardenName || 'Hostel Warden';
   req.updatedAt = new Date().toISOString();
 
-  try {
-    await prisma.roomChangeRequest.update({
-      where: { id: requestId },
-      data: {
-        status: decision as any,
-        wardenRemarks: req.wardenRemarks,
-        reviewedById: wardenId,
-      },
-    });
-  } catch (err) {
-    console.warn('DB review update failed:', err);
-  }
-
   const requests = await listRoomChangeRequests();
-  const updatedItem = requests.find((r) => r.id === req.id);
-
   return {
     success: true,
     message: `Room change request marked as ${decision}.`,
-    request: updatedItem,
+    request: requests.find((r) => r.id === req.id),
   };
 }
 
@@ -2410,28 +3120,29 @@ export async function getAllocationHistory(filters?: {
       orderBy: { allocatedAt: 'desc' },
     });
 
-    if (dbAllocations && dbAllocations.length > 0) {
-      return dbAllocations.map((a) => ({
-        id: a.id,
-        studentId: a.studentId,
-        studentName: `${a.student.firstName} ${a.student.lastName}`,
-        studentRegNo: a.student.studentId,
-        department: a.student.department,
-        gender: a.student.gender,
-        roomId: a.bed.roomId,
-        roomNumber: a.bed.room.roomNumber,
-        hostelName: a.bed.room.floor.block.hostel.name,
-        blockName: a.bed.room.floor.block.name,
-        floorNumber: a.bed.room.floor.floorNumber,
-        bedNumber: a.bed.bedNumber,
-        allocatedAt: a.allocatedAt.toISOString(),
-        vacatedAt: a.vacatedAt?.toISOString() || undefined,
-        status: a.status as any,
-        reason: a.reason || undefined,
-        allocatedByName: a.allocatedBy?.name || 'Administrator',
-      }));
-    }
+    return dbAllocations.map((a) => ({
+      id: a.id,
+      studentId: a.studentId,
+      studentName: `${a.student.firstName} ${a.student.lastName}`,
+      studentRegNo: a.student.studentId,
+      department: a.student.department,
+      gender: a.student.gender,
+      roomId: a.bed.roomId,
+      roomNumber: a.bed.room.roomNumber,
+      hostelName: a.bed.room.floor.block.hostel.name,
+      blockName: a.bed.room.floor.block.name,
+      floorNumber: a.bed.room.floor.floorNumber,
+      bedNumber: a.bed.bedNumber,
+      allocatedAt: a.allocatedAt.toISOString(),
+      vacatedAt: a.vacatedAt?.toISOString() || undefined,
+      status: a.status as any,
+      reason: a.reason || undefined,
+      allocatedByName: a.allocatedBy?.name || 'Administrator',
+    }));
   } catch (err) {
+    if (!isDemoFallbackAllowed()) {
+      throw err;
+    }
     console.warn('DB getAllocationHistory failed, using memory store:', err);
   }
 

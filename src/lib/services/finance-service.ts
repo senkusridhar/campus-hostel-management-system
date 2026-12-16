@@ -11,6 +11,7 @@ import {
   FineStatusType,
 } from '@/types';
 import { logAuditEvent } from './workflow-service';
+import { isDemoFallbackAllowed, ConflictError, NotFoundError, ValidationError, DatabaseError } from './service-helpers';
 
 export interface CreateFeeInput {
   studentId: string;
@@ -800,7 +801,10 @@ export async function createFee(
       };
     }
   } catch (err) {
-    // Fall through to memory store
+    if (!isDemoFallbackAllowed()) {
+      throw err;
+    }
+    console.warn('DB createFee unreachable, falling back to memory store:', err);
   }
 
   // Fallback creation
@@ -1097,7 +1101,10 @@ export async function recordPayment(
       };
     }
   } catch (err) {
-    // Database fallback
+    if (!isDemoFallbackAllowed()) {
+      throw err;
+    }
+    console.warn('DB recordPayment unreachable, falling back to memory store:', err);
   }
 
   // Resilient memory transaction
@@ -1450,7 +1457,10 @@ export async function issueFine(
       };
     }
   } catch (err) {
-    // Database fallback
+    if (!isDemoFallbackAllowed()) {
+      throw err;
+    }
+    console.warn('DB issueFine unreachable, falling back to memory store:', err);
   }
 
   const newFineRecord: FineRecord = {
@@ -1523,7 +1533,42 @@ export async function payFine(
   const receiptNumber = `REC-2026-${Math.floor(1000 + Math.random() * 9000)}`;
   const paidDate = new Date();
 
-  // Mark fine as paid
+  let isDbPersisted = false;
+  try {
+    const dbFine = await prisma.fine.findUnique({
+      where: { id: fine.id },
+    });
+
+    if (dbFine) {
+      await prisma.$transaction(async (tx) => {
+        await tx.fine.update({
+          where: { id: dbFine.id },
+          data: {
+            status: FineStatus.PAID,
+            paidAt: paidDate,
+          },
+        });
+
+        await tx.auditLog.create({
+          data: {
+            action: 'FINE_SETTLED',
+            entity: 'FINANCE',
+            entityId: dbFine.id,
+            userId: user.userId,
+            description: `Collected ₹${fine.amount} for fine ${dbFine.id} from ${fine.studentName} (Receipt: ${receiptNumber})`,
+          },
+        });
+      });
+      isDbPersisted = true;
+    }
+  } catch (err) {
+    if (!isDemoFallbackAllowed()) {
+      throw err;
+    }
+    console.warn('DB payFine unreachable, falling back to memory store:', err);
+  }
+
+  // Mark fine as paid in memory
   fine.status = 'PAID';
   fine.paidAt = paidDate.toISOString();
   fine.receiptNumber = receiptNumber;
@@ -1569,8 +1614,8 @@ export async function payFine(
     paidAt: payment.paidAt,
     verifiedBy: user.name || 'Finance Officer',
     status: 'VERIFIED',
-    isPersisted: false,
-    storage: 'MEMORY_FALLBACK',
+    isPersisted: isDbPersisted,
+    storage: isDbPersisted ? 'DATABASE' : 'MEMORY_FALLBACK',
   };
 
   logAuditEvent(
@@ -1585,8 +1630,8 @@ export async function payFine(
     fine,
     payment,
     receipt,
-    persisted: false,
-    storage: 'MEMORY_FALLBACK',
+    persisted: isDbPersisted,
+    storage: isDbPersisted ? 'DATABASE' : 'MEMORY_FALLBACK',
   };
 }
 
@@ -1622,6 +1667,40 @@ export async function waiveFine(
     return { success: false, error: 'This fine has already been waived.' };
   }
 
+  let isDbPersisted = false;
+  try {
+    const dbFine = await prisma.fine.findUnique({
+      where: { id: fine.id },
+    });
+
+    if (dbFine) {
+      await prisma.$transaction(async (tx) => {
+        await tx.fine.update({
+          where: { id: dbFine.id },
+          data: {
+            status: FineStatus.WAIVED,
+          },
+        });
+
+        await tx.auditLog.create({
+          data: {
+            action: 'FINE_WAIVED',
+            entity: 'FINANCE',
+            entityId: dbFine.id,
+            userId: user.userId,
+            description: `Waived fine ${dbFine.id} (₹${fine.amount}) for ${fine.studentName}. Reason: ${reason}`,
+          },
+        });
+      });
+      isDbPersisted = true;
+    }
+  } catch (err) {
+    if (!isDemoFallbackAllowed()) {
+      throw err;
+    }
+    console.warn('DB waiveFine unreachable, falling back to memory store:', err);
+  }
+
   fine.status = 'WAIVED';
   fine.waiveReason = reason || 'Waived on administrative review';
 
@@ -1635,8 +1714,8 @@ export async function waiveFine(
   return {
     success: true,
     fine,
-    persisted: false,
-    storage: 'MEMORY_FALLBACK',
+    persisted: isDbPersisted,
+    storage: isDbPersisted ? 'DATABASE' : 'MEMORY_FALLBACK',
   };
 }
 

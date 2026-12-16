@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyToken } from '@/lib/auth/jwt';
 import { listComplaints, createComplaint } from '@/lib/services/complaint-service';
+import { handleApiError } from '@/lib/services/service-helpers';
 
 export async function GET(req: NextRequest) {
   try {
@@ -35,11 +36,7 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({ success: true, complaints });
   } catch (error) {
-    console.error('Error fetching complaints:', error);
-    return NextResponse.json(
-      { error: 'An unexpected error occurred while fetching complaints.' },
-      { status: 500 }
-    );
+    return handleApiError(error);
   }
 }
 
@@ -49,42 +46,49 @@ export async function POST(req: NextRequest) {
     const session = sessionToken ? await verifyToken(sessionToken) : null;
 
     if (!session) {
-      return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
+      return NextResponse.json({ success: false, error: 'Authentication required.' }, { status: 401 });
     }
 
     // Role check: Only students and authorized staff can create complaints
     if (session.role !== 'STUDENT' && session.role !== 'SUPER_ADMIN' && session.role !== 'WARDEN') {
       return NextResponse.json(
-        { error: 'Your role is not authorized to create complaints.' },
+        { success: false, error: 'Your role is not authorized to create complaints.' },
         { status: 403 }
       );
     }
 
     const body = await req.json();
-    const { title, description, category, priority, roomId, hostelId, blockId, imageUrl } = body;
+    const { title, description, category, priority, roomId, hostelId, blockId, imageUrl, studentId } = body;
 
     // Server-side validation
     if (!title || typeof title !== 'string' || !title.trim()) {
-      return NextResponse.json({ error: 'Complaint title is required.' }, { status: 400 });
+      return NextResponse.json({ success: false, error: 'Complaint title is required.' }, { status: 400 });
     }
 
     if (!description || typeof description !== 'string' || !description.trim()) {
-      return NextResponse.json({ error: 'Detailed description is required.' }, { status: 400 });
+      return NextResponse.json({ success: false, error: 'Detailed description is required.' }, { status: 400 });
     }
 
     if (!category || typeof category !== 'string') {
-      return NextResponse.json({ error: 'Complaint category is required.' }, { status: 400 });
+      return NextResponse.json({ success: false, error: 'Complaint category is required.' }, { status: 400 });
     }
 
     const validPriorities = ['LOW', 'MEDIUM', 'HIGH', 'URGENT', 'CRITICAL'];
     const normPriority = (priority || 'MEDIUM').toUpperCase();
     if (!validPriorities.includes(normPriority)) {
-      return NextResponse.json({ error: 'Invalid priority level.' }, { status: 400 });
+      return NextResponse.json({ success: false, error: 'Invalid priority level.' }, { status: 400 });
     }
+
+    const resolvedStudentId =
+      session.role === 'STUDENT'
+        ? session.userId
+        : typeof studentId === 'string' && studentId.trim()
+          ? studentId.trim()
+          : undefined;
 
     const created = await createComplaint(
       {
-        studentId: session.userId,
+        studentId: resolvedStudentId,
         hostelId,
         blockId,
         roomId,
@@ -93,6 +97,11 @@ export async function POST(req: NextRequest) {
         title,
         description,
         imageUrl,
+        actor: {
+          userId: session.userId,
+          role: session.role,
+          name: session.name,
+        },
       },
       {
         name: session.name,
@@ -104,10 +113,6 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ success: true, complaint: created }, { status: 201 });
   } catch (error) {
-    console.error('Error creating complaint:', error);
-    return NextResponse.json(
-      { error: 'An unexpected error occurred while creating complaint.' },
-      { status: 500 }
-    );
+    return handleApiError(error);
   }
 }

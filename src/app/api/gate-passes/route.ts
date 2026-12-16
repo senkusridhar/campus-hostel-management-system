@@ -5,6 +5,7 @@ import {
   createGatePass,
   getGateOverviewStats,
 } from '@/lib/services/gate-service';
+import { handleApiError } from '@/lib/services/service-helpers';
 
 export async function GET(req: NextRequest) {
   try {
@@ -12,7 +13,7 @@ export async function GET(req: NextRequest) {
     const session = sessionToken ? await verifyToken(sessionToken) : null;
 
     if (!session) {
-      return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
+      return NextResponse.json({ success: false, error: 'Authentication required.' }, { status: 401 });
     }
 
     const { searchParams } = new URL(req.url);
@@ -38,11 +39,7 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({ success: true, gatePasses, stats });
   } catch (error) {
-    console.error('Error in GET /api/gate-passes:', error);
-    return NextResponse.json(
-      { error: 'An unexpected error occurred while fetching gate passes.' },
-      { status: 500 }
-    );
+    return handleApiError(error);
   }
 }
 
@@ -52,13 +49,13 @@ export async function POST(req: NextRequest) {
     const session = sessionToken ? await verifyToken(sessionToken) : null;
 
     if (!session) {
-      return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
+      return NextResponse.json({ success: false, error: 'Authentication required.' }, { status: 401 });
     }
 
     // Role check: Only Students (and Super Admin) can submit gate pass requests
     if (session.role !== 'STUDENT' && session.role !== 'SUPER_ADMIN') {
       return NextResponse.json(
-        { error: 'Only registered students can apply for gate passes.' },
+        { success: false, error: 'Only registered students can apply for gate passes.' },
         { status: 403 }
       );
     }
@@ -67,7 +64,7 @@ export async function POST(req: NextRequest) {
     try {
       body = await req.json();
     } catch {
-      return NextResponse.json({ error: 'Invalid JSON request body.' }, { status: 400 });
+      return NextResponse.json({ success: false, error: 'Invalid JSON request body.' }, { status: 400 });
     }
 
     const {
@@ -91,28 +88,28 @@ export async function POST(req: NextRequest) {
 
     if (!targetReason || typeof targetReason !== 'string' || !targetReason.trim()) {
       return NextResponse.json(
-        { error: 'Gate pass reason or purpose is required.' },
+        { success: false, error: 'Gate pass reason or purpose is required.' },
         { status: 400 }
       );
     }
 
     if (!targetDestination || typeof targetDestination !== 'string' || !targetDestination.trim()) {
       return NextResponse.json(
-        { error: 'Destination address is required.' },
+        { success: false, error: 'Destination address is required.' },
         { status: 400 }
       );
     }
 
     if (!targetFrom) {
       return NextResponse.json(
-        { error: 'Departure date and time is required.' },
+        { success: false, error: 'Departure date and time is required.' },
         { status: 400 }
       );
     }
 
     if (!targetTo) {
       return NextResponse.json(
-        { error: 'Expected return date and time is required.' },
+        { success: false, error: 'Expected return date and time is required.' },
         { status: 400 }
       );
     }
@@ -122,21 +119,21 @@ export async function POST(req: NextRequest) {
 
     if (isNaN(fromDate.getTime())) {
       return NextResponse.json(
-        { error: 'Invalid departure date/time format.' },
+        { success: false, error: 'Invalid departure date/time format.' },
         { status: 400 }
       );
     }
 
     if (isNaN(toDate.getTime())) {
       return NextResponse.json(
-        { error: 'Invalid expected return date/time format.' },
+        { success: false, error: 'Invalid expected return date/time format.' },
         { status: 400 }
       );
     }
 
     if (toDate.getTime() <= fromDate.getTime()) {
       return NextResponse.json(
-        { error: 'Expected return date/time must be strictly after the departure time.' },
+        { success: false, error: 'Expected return date/time must be strictly after the departure time.' },
         { status: 400 }
       );
     }
@@ -152,10 +149,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ success: true, gatePass: createdPass }, { status: 201 });
   } catch (error: any) {
-    console.error('Error in POST /api/gate-passes:', error);
-    return NextResponse.json(
-      { error: error.message || 'An unexpected error occurred while creating gate pass.' },
-      { status: 400 }
-    );
+    return handleApiError(error);
   }
 }
+

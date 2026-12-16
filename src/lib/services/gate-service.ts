@@ -1,6 +1,7 @@
 import { prisma } from '@/lib/db/prisma';
 import { PassType, PassStatus, ActivityType } from '@prisma/client';
 import { logAuditEvent } from './workflow-service';
+import { isDemoFallbackAllowed, ValidationError, ForbiddenError, NotFoundError, ConflictError } from './service-helpers';
 
 export interface CreateGatePassInput {
   studentUserId: string;
@@ -619,7 +620,10 @@ export async function createGatePass(input: CreateGatePassInput) {
       return formattedPass;
     }
   } catch (dbErr) {
-    console.warn('DB createGatePass failed, falling back to in-memory store:', dbErr);
+    if (!isDemoFallbackAllowed()) {
+      throw dbErr;
+    }
+    console.warn('DB createGatePass unreachable, falling back to in-memory store:', dbErr);
   }
 
   // Fallback memory creation
@@ -779,7 +783,10 @@ export async function updateGatePassStatus(input: UpdateGatePassInput) {
     if (dbErr.message && dbErr.message.startsWith('Unauthorized:')) {
       throw dbErr;
     }
-    console.warn('DB updateGatePassStatus failed, updating fallback store:', dbErr);
+    if (!isDemoFallbackAllowed()) {
+      throw dbErr;
+    }
+    console.warn('DB updateGatePassStatus unreachable, updating fallback store:', dbErr);
   }
 
   // Fallback memory update
@@ -1182,27 +1189,41 @@ export async function recordGateActivity(input: RecordGateActivityInput) {
       throw new Error('Student record could not be resolved for gate activity verification.');
     }
 
-    // Persist to Database
+    // Persist to Database inside an atomic transaction
     const activityRemarks = `[${gate}] ${remarks || (normActType === ActivityType.CHECK_OUT ? 'Verified gate pass & exit scan' : 'Campus return entry scan completed')}`;
 
-    const createdActivity = await prisma.gateActivity.create({
-      data: {
-        studentId: resolvedStudent.id,
-        gatePassId: resolvedPass ? resolvedPass.id : null,
-        activityType: normActType,
-        verifiedById: securityUserId,
-        remarks: activityRemarks,
-        timestamp: new Date(),
-      },
-    });
-
-    // If student checked in on a gate pass, update status to COMPLETED
-    if (normActType === ActivityType.CHECK_IN && resolvedPass) {
-      await prisma.gatePass.update({
-        where: { id: resolvedPass.id },
-        data: { status: PassStatus.COMPLETED },
+    const createdActivity = await prisma.$transaction(async (tx) => {
+      const act = await tx.gateActivity.create({
+        data: {
+          studentId: resolvedStudent.id,
+          gatePassId: resolvedPass ? resolvedPass.id : null,
+          activityType: normActType,
+          verifiedById: securityUserId,
+          remarks: activityRemarks,
+          timestamp: new Date(),
+        },
       });
-    }
+
+      // If student checked in on a gate pass, update status to COMPLETED
+      if (normActType === ActivityType.CHECK_IN && resolvedPass) {
+        await tx.gatePass.update({
+          where: { id: resolvedPass.id },
+          data: { status: PassStatus.COMPLETED },
+        });
+      }
+
+      await tx.auditLog.create({
+        data: {
+          action: normActType === ActivityType.CHECK_OUT ? 'GATE_CHECK_OUT' : 'GATE_CHECK_IN',
+          entity: 'GATE',
+          entityId: act.id,
+          userId: securityUserId,
+          description: `${normActType === ActivityType.CHECK_OUT ? 'Checked OUT' : 'Checked IN'} student ${resolvedStudent.firstName} ${resolvedStudent.lastName} (${resolvedStudent.studentId}) at ${gate}`,
+        },
+      });
+
+      return act;
+    });
 
     const alloc = resolvedStudent.roomAllocations?.[0];
     const room = alloc?.bed?.room;
@@ -1250,7 +1271,10 @@ export async function recordGateActivity(input: RecordGateActivityInput) {
     ) {
       throw dbErr;
     }
-    console.warn('DB recordGateActivity query failed, using in-memory store:', dbErr);
+    if (!isDemoFallbackAllowed()) {
+      throw dbErr;
+    }
+    console.warn('DB recordGateActivity query unreachable, using in-memory store:', dbErr);
   }
 
   // Dual-layer fallback memory operation

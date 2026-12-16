@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/db/prisma';
+import { prisma, withDbRetry } from '@/lib/db/prisma';
 import { comparePassword } from '@/lib/auth/password';
 import { signToken } from '@/lib/auth/jwt';
 import { checkRateLimit, recordFailedAttempt, resetRateLimit } from '@/lib/auth/rate-limit';
@@ -80,20 +80,25 @@ export async function POST(req: NextRequest) {
     } | null = null;
 
     try {
-      user = await prisma.user.findUnique({
-        where: { email: cleanEmail },
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          passwordHash: true,
-          role: true,
-          phone: true,
-          isActive: true,
-        },
-      });
-    } catch {
-      console.error('PostgreSQL lookup failed during authentication [Database Unavailable]');
+      user = await withDbRetry(() =>
+        prisma.user.findUnique({
+          where: { email: cleanEmail },
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            passwordHash: true,
+            role: true,
+            phone: true,
+            isActive: true,
+          },
+        })
+      );
+    } catch (dbError) {
+      console.error(
+        'PostgreSQL lookup failed during authentication [Database Unavailable]:',
+        dbError instanceof Error ? dbError.message : dbError
+      );
       return NextResponse.json(
         { error: 'Authentication service temporarily unavailable. Please try again later.' },
         { status: 503 }

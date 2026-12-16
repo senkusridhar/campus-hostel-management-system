@@ -137,6 +137,7 @@ export interface Room {
   status: RoomStatus;
   maintenanceReason?: string;
   assignedStudents: AssignedStudentInfo[];
+  beds?: Array<{ id: string; bedNumber: string; status: string }>;
   assets: string[];
   detailedAssets?: RoomAssetItem[];
 }
@@ -158,6 +159,7 @@ export interface RoomChangeRequestItem {
   studentRegNo: string;
   department?: string;
   academicYear?: string;
+  requestType?: 'BED_ALLOCATION' | 'ROOM_CHANGE';
   currentRoomId: string;
   currentRoomNumber: string;
   currentHostelName?: string;
@@ -167,6 +169,8 @@ export interface RoomChangeRequestItem {
   preferredRoomNumber: string;
   preferredHostelName?: string;
   preferredBlockName?: string;
+  preferredBedId?: string;
+  preferredBedNumber?: string;
   reason: string;
   comment?: string;
   status: RoomChangeStatus;

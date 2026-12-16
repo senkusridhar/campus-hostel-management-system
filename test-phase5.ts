@@ -1,3 +1,5 @@
+import { prisma } from './src/lib/db/prisma';
+
 /**
  * Phase 5 Comprehensive Verification & Test Suite
  * Campus Hostel Management System (HMS)
@@ -8,6 +10,13 @@ async function runPhase5Tests() {
   console.log('====================================================');
   console.log('RUNNING PHASE 5: HOSTEL, FLOOR, ROOM & ALLOCATION SUITE');
   console.log('====================================================\n');
+
+  // Ensure idempotent execution by removing any ephemeral ISH test hostel
+  try {
+    await prisma.hostel.deleteMany({ where: { code: 'ISH' } });
+  } catch (e) {
+    // Non-fatal cleanup
+  }
 
   let passed = 0;
   let total = 0;
@@ -23,22 +32,34 @@ async function runPhase5Tests() {
   }
 
   // 1. Helper to log in and get session cookie
-  async function loginAs(email: string, role: string): Promise<string> {
+  async function loginAs(
+    email: string,
+    role: string,
+    password = 'CampusHMS@2026'
+  ): Promise<string> {
     const res = await fetch(`${BASE_URL}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+
       body: JSON.stringify({
         email,
-        password: 'CampusHMS@2026',
+        password,
         portalRole: role,
       }),
+
     });
     const setCookie = res.headers.get('set-cookie');
     return setCookie?.split(';')[0] || '';
   }
 
   // Obtain cookies
-  const adminCookie = await loginAs('admin@campushms.local', 'SUPER_ADMIN');
+
+  const adminCookie = await loginAs(
+    'admin@campushms.local',
+    'SUPER_ADMIN',
+    'CampusHMS@2026'
+  );
+
   const wardenCookie = await loginAs('warden@campushms.local', 'WARDEN');
   const studentCookie = await loginAs('student@campushms.local', 'STUDENT');
   const maintenanceCookie = await loginAs('maintenance@campushms.local', 'MAINTENANCE');

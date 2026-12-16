@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyToken } from '@/lib/auth/jwt';
 import { deallocateStudent } from '@/lib/services/hostel-service';
+import { handleApiError } from '@/lib/services/service-helpers';
 
 export async function POST(req: NextRequest) {
   try {
@@ -8,12 +9,12 @@ export async function POST(req: NextRequest) {
     const session = sessionToken ? await verifyToken(sessionToken) : null;
 
     if (!session) {
-      return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
+      return NextResponse.json({ success: false, error: 'Authentication required.' }, { status: 401 });
     }
 
     if (session.role !== 'SUPER_ADMIN' && session.role !== 'WARDEN') {
       return NextResponse.json(
-        { error: 'Forbidden. Only Super Admin and Wardens can deallocate students.' },
+        { success: false, error: 'Forbidden. Only Super Admin and Wardens can deallocate students.' },
         { status: 403 }
       );
     }
@@ -23,7 +24,7 @@ export async function POST(req: NextRequest) {
 
     if (!studentId && !allocationId) {
       return NextResponse.json(
-        { error: 'Student ID or Allocation ID is required.' },
+        { success: false, error: 'Student ID or Allocation ID is required.' },
         { status: 400 }
       );
     }
@@ -36,12 +37,12 @@ export async function POST(req: NextRequest) {
     });
 
     if (!result.success) {
-      return NextResponse.json({ error: result.message }, { status: 400 });
+      return NextResponse.json({ success: false, error: result.message }, { status: 400 });
     }
 
     return NextResponse.json({ success: true, message: result.message });
   } catch (error) {
-    console.error('Error in deallocation:', error);
-    return NextResponse.json({ error: 'Internal server error.' }, { status: 500 });
+    return handleApiError(error);
   }
 }
+

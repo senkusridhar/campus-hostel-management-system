@@ -650,6 +650,130 @@ export const DEMO_MESS_TOMORROW: MessMenu = {
   ],
 };
 
+export const DEMO_WEEKLY_MESS_MENU: MessMenu[] = [
+  {
+    day: 'Monday',
+    date: 'Monday',
+    breakfast: [
+      { name: 'Poha & Jalebi', category: 'Main', description: 'Flattened rice tempered with mustard seeds, peanuts & sev', isVeg: true },
+      { name: 'Boiled Eggs / Sprouts', category: 'Protein', description: '2 boiled eggs or seasoned black chana sprouts', isVeg: false },
+      { name: 'Tea / Coffee / Milk', category: 'Beverage', description: 'Hot beverages', isVeg: true },
+    ],
+    lunch: [
+      { name: 'Dal Makhani', category: 'Main Gravy', description: 'Slow-simmered black lentils with butter & cream', isVeg: true },
+      { name: 'Jeera Rice & Phulka', category: 'Staple', description: 'Cumin basmati rice with whole wheat rotis', isVeg: true },
+      { name: 'Bhindi Masala & Curd', category: 'Sides', description: 'Stir-fried okra with chilled fresh curd', isVeg: true },
+      { name: 'Green Salad', category: 'Salad', description: 'Cucumber, carrot, onion & lemon wedges', isVeg: true },
+    ],
+    snacks: [
+      { name: 'Veg Cutlet & Tomato Ketchup', category: 'Snack', description: 'Crispy spiced vegetable patties', isVeg: true },
+      { name: 'Masala Chai', category: 'Beverage', description: 'Ginger cardamom tea', isVeg: true },
+    ],
+    dinner: [
+      { name: 'Aloo Matar Gravy', category: 'Main Course', description: 'Spiced potato & green pea curry', isVeg: true },
+      { name: 'Tawa Chapati & Steamed Rice', category: 'Staple', description: 'Fresh chapatis with steamed rice', isVeg: true },
+      { name: 'Moong Dal Halwa', category: 'Dessert', description: 'Warm lentil pudding garnished with almonds', isVeg: true },
+    ],
+  },
+  {
+    day: 'Tuesday',
+    date: 'Tuesday',
+    breakfast: [
+      { name: 'Masala Dosa & Sambhar', category: 'Main', description: 'Crisp rice-lentil crepes with potato filling & chutney', isVeg: true },
+      { name: 'Bread Butter & Jam', category: 'Sides', description: 'Toasted sandwich bread slices', isVeg: true },
+      { name: 'Tea / Coffee / Milk', category: 'Beverage', description: 'Hot beverages', isVeg: true },
+    ],
+    lunch: [
+      { name: 'Kadhi Pakora', category: 'Main Gravy', description: 'Gram flour yogurt curry with onion fritters', isVeg: true },
+      { name: 'Steamed Rice & Chapati', category: 'Staple', description: 'Plain basmati rice with whole wheat rotis', isVeg: true },
+      { name: 'Aloo Jeera & Papad', category: 'Sides', description: 'Cumin tossed potatoes with roasted papad', isVeg: true },
+      { name: 'Boondi Raita', category: 'Accompaniment', description: 'Spiced yogurt with crisp gram flour pearls', isVeg: true },
+    ],
+    snacks: [
+      { name: 'Pani Puri / Bhel Puri', category: 'Snack', description: 'Tangy tamarind mint puffed rice chaat', isVeg: true },
+      { name: 'Lemon Ice Tea / Chai', category: 'Beverage', description: 'Refreshing evening beverages', isVeg: true },
+    ],
+    dinner: [
+      { name: 'Matar Paneer', category: 'Main Course', description: 'Cottage cheese & green peas in tomato-cashew gravy', isVeg: true },
+      { name: 'Dal Fry & Tandoori Roti', category: 'Staple', description: 'Yellow lentil tadka with tandoor-baked rotis', isVeg: true },
+      { name: 'Rice & Pickle', category: 'Sides', description: 'Steamed rice with mango pickle', isVeg: true },
+    ],
+  },
+  DEMO_MESS_TODAY,
+  DEMO_MESS_TOMORROW,
+  {
+    day: 'Friday',
+    date: 'Friday',
+    breakfast: [
+      { name: 'Chole Bhature', category: 'Main', description: 'Spiced chickpeas with fluffy fried bhaturas', isVeg: true },
+      { name: 'Fresh Banana / Omelette', category: 'Protein', description: '2 bananas or 2-egg masala omelette', isVeg: false },
+      { name: 'Tea / Coffee / Milk', category: 'Beverage', description: 'Hot beverages', isVeg: true },
+    ],
+    lunch: [
+      { name: 'Sambar Rice & Curd Rice', category: 'South Special', description: 'Lentil vegetable rice & tempered yogurt rice', isVeg: true },
+      { name: 'Cabbage Poriyal & Roti', category: 'Sides', description: 'Coconut-tempered cabbage stir fry with chapatis', isVeg: true },
+      { name: 'Dal Tadka', category: 'Staple', description: 'Garlic tempered yellow dal', isVeg: true },
+      { name: 'Rasgulla', category: 'Dessert', description: '2 pieces chilled syrup dumplings', isVeg: true },
+    ],
+    snacks: [
+      { name: 'Aloo Bonda / Mirchi Bajji', category: 'Snack', description: 'Gram-flour batter fried fritters with chutney', isVeg: true },
+      { name: 'Filter Coffee / Chai', category: 'Beverage', description: 'Hot South Indian filter coffee & tea', isVeg: true },
+    ],
+    dinner: [
+      { name: 'Palak Paneer / Egg Curry', category: 'Main Course', description: 'Spinach cottage cheese or spiced boiled egg curry', isVeg: false },
+      { name: 'Chapati & Jeera Rice', category: 'Staple', description: 'Whole wheat chapatis with cumin rice', isVeg: true },
+      { name: 'Cucumber Salad', category: 'Salad', description: 'Fresh sliced cucumber & tomatoes', isVeg: true },
+    ],
+  },
+  {
+    day: 'Saturday',
+    date: 'Saturday',
+    breakfast: [
+      { name: 'Upma & Medu Vada', category: 'Main', description: 'Semolina vegetable upma with crispy lentil donuts', isVeg: true },
+      { name: 'Cornflakes & Hot Milk', category: 'Cereal', description: 'Sweetened cornflakes with toned milk', isVeg: true },
+      { name: 'Tea / Coffee', category: 'Beverage', description: 'Hot beverages', isVeg: true },
+    ],
+    lunch: [
+      { name: 'Veg Pulao & Mix Dal', category: 'Staple', description: 'Spiced vegetable pulao with five-lentil dal', isVeg: true },
+      { name: 'Kofta Curry & Butter Roti', category: 'Main Gravy', description: 'Malai/lauki kofta dumplings in rich gravy', isVeg: true },
+      { name: 'Mint Raita & Fryums', category: 'Sides', description: 'Chilled pudina raita with crisp papad', isVeg: true },
+    ],
+    snacks: [
+      { name: 'Veg Chowmein / Hakka Noodles', category: 'Snack', description: 'Wok-tossed vegetable noodles with chili garlic sauce', isVeg: true },
+      { name: 'Masala Chai', category: 'Beverage', description: 'Hot spiced milk tea', isVeg: true },
+    ],
+    dinner: [
+      { name: 'Khichdi & Aloo Chokha', category: 'Comfort', description: 'Ghee-topped moong dal khichdi with mashed spiced potato', isVeg: true },
+      { name: 'Kadhai Veg & Chapati', category: 'Main Course', description: 'Bell pepper & vegetable medley with chapatis', isVeg: true },
+      { name: 'Ice Cream Cup', category: 'Dessert', description: 'Vanilla / Chocolate scoop per student', isVeg: true },
+    ],
+  },
+  {
+    day: 'Sunday',
+    date: 'Sunday',
+    breakfast: [
+      { name: 'Paneer Paratha & Curd', category: 'Special Main', description: 'Grated paneer stuffed parathas with pickle & curd', isVeg: true },
+      { name: 'Boiled Eggs / Fresh Apple', category: 'Protein', description: '2 boiled eggs or 1 seasonal fruit', isVeg: false },
+      { name: 'Tea / Coffee / Bournvita Milk', category: 'Beverage', description: 'Hot beverages', isVeg: true },
+    ],
+    lunch: [
+      { name: 'Hyderabadi Chicken / Veg Dum Biryani', category: 'Sunday Special', description: 'Saffron aromatic layered biryani with mirchi ka salan', isVeg: false },
+      { name: 'Paneer Tikka Masala', category: 'Veg Special', description: 'Char-grilled paneer cubes in spiced gravy', isVeg: true },
+      { name: 'Butter Naan & Onion Raita', category: 'Breads/Sides', description: 'Soft tandoori naan & cooling raita', isVeg: true },
+      { name: 'Gajar Ka Halwa / Rasmalai', category: 'Dessert', description: 'Chef special Sunday dessert', isVeg: true },
+    ],
+    snacks: [
+      { name: 'Grilled Veg Cheese Sandwich', category: 'Snack', description: 'Toasted sandwich with mint chutney & fries', isVeg: true },
+      { name: 'Cold Coffee / Tea', category: 'Beverage', description: 'Chilled blended coffee or hot tea', isVeg: true },
+    ],
+    dinner: [
+      { name: 'Dal Tadka & Aloo Palak', category: 'Main Course', description: 'Light homestyle dinner with yellow dal & spinach', isVeg: true },
+      { name: 'Tawa Roti & Steamed Rice', category: 'Staple', description: 'Whole wheat rotis with plain steamed rice', isVeg: true },
+      { name: 'Sweet Seviyan', category: 'Dessert', description: 'Cardamom vermicelli milk dessert', isVeg: true },
+    ],
+  },
+];
+
 export const DEMO_MEAL_REBATES: MealRebate[] = [
   {
     id: 'mr-1',

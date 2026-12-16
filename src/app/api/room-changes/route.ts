@@ -4,6 +4,7 @@ import {
   listRoomChangeRequests,
   submitRoomChangeRequest,
 } from '@/lib/services/hostel-service';
+import { handleApiError } from '@/lib/services/service-helpers';
 
 export async function GET(req: NextRequest) {
   try {
@@ -11,7 +12,7 @@ export async function GET(req: NextRequest) {
     const session = sessionToken ? await verifyToken(sessionToken) : null;
 
     if (!session) {
-      return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
+      return NextResponse.json({ success: false, error: 'Authentication required.' }, { status: 401 });
     }
 
     const { searchParams } = new URL(req.url);
@@ -28,8 +29,7 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({ success: true, requests });
   } catch (error) {
-    console.error('Error fetching room change requests:', error);
-    return NextResponse.json({ error: 'Internal server error.' }, { status: 500 });
+    return handleApiError(error);
   }
 }
 
@@ -39,7 +39,7 @@ export async function POST(req: NextRequest) {
     const session = sessionToken ? await verifyToken(sessionToken) : null;
 
     if (!session) {
-      return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
+      return NextResponse.json({ success: false, error: 'Authentication required.' }, { status: 401 });
     }
 
     // Role check: Students and Wardens/Admin can submit room change requests
@@ -48,18 +48,18 @@ export async function POST(req: NextRequest) {
       session.role !== 'SUPER_ADMIN' &&
       session.role !== 'WARDEN'
     ) {
-      return NextResponse.json({ error: 'Forbidden.' }, { status: 403 });
+      return NextResponse.json({ success: false, error: 'Forbidden.' }, { status: 403 });
     }
 
     const body = await req.json();
-    const { preferredRoomId, reason, comment, studentId } = body;
+    const { preferredRoomId, preferredBedId, requestType, reason, comment, studentId } = body;
 
     const effectiveStudentId =
       session.role === 'STUDENT' ? session.userId : studentId || session.userId;
 
     if (!preferredRoomId || !reason || typeof reason !== 'string' || !reason.trim()) {
       return NextResponse.json(
-        { error: 'Preferred room ID and a valid reason are required.' },
+        { success: false, error: 'Preferred room ID and a valid reason are required.' },
         { status: 400 }
       );
     }
@@ -67,12 +67,14 @@ export async function POST(req: NextRequest) {
     const result = await submitRoomChangeRequest({
       studentId: effectiveStudentId,
       preferredRoomId,
+      preferredBedId: typeof preferredBedId === 'string' && preferredBedId.trim() ? preferredBedId.trim() : undefined,
+      requestType: requestType === 'BED_ALLOCATION' ? 'BED_ALLOCATION' : 'ROOM_CHANGE',
       reason: reason.trim(),
       comment: comment ? String(comment).trim() : undefined,
     });
 
     if (!result.success) {
-      return NextResponse.json({ error: result.message }, { status: 400 });
+      return NextResponse.json({ success: false, error: result.message }, { status: 400 });
     }
 
     return NextResponse.json(
@@ -84,7 +86,7 @@ export async function POST(req: NextRequest) {
       { status: 201 }
     );
   } catch (error) {
-    console.error('Error submitting room change request:', error);
-    return NextResponse.json({ error: 'Internal server error.' }, { status: 500 });
+    return handleApiError(error);
   }
 }
+
